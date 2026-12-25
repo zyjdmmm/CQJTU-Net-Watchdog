@@ -17,14 +17,14 @@ def _value_name(app_id):
 
 def _startup_command():
     if getattr(sys, "frozen", False):
-        return '"%s"' % os.path.abspath(sys.executable)
+        return '"%s" --autostart' % os.path.abspath(sys.executable)
     script = os.path.abspath(sys.argv[0])
     exe = os.path.abspath(sys.executable)
     exe_dir = os.path.dirname(exe)
     pythonw = os.path.join(exe_dir, "pythonw.exe")
     if os.path.exists(pythonw):
         exe = pythonw
-    return '"%s" "%s"' % (exe, script)
+    return '"%s" "%s" --autostart' % (exe, script)
 
 
 def is_enabled(app_id):
@@ -70,3 +70,14 @@ def toggle(app_id):
         return False
     enable(app_id)
     return True
+
+
+def refresh_if_enabled(app_id):
+    """Update older Run entries so boot starts silently in tray (--autostart)."""
+    if winreg is None or not is_enabled(app_id):
+        return False
+    try:
+        enable(app_id)
+        return True
+    except Exception:
+        return False

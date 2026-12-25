@@ -34,6 +34,7 @@ APP_NAME = "重庆交通大学网络看门狗"
 APP_EDITION = "手动点击测试版"
 APP_TITLE = "%s · %s" % (APP_NAME, APP_EDITION)
 STARTUP_ID = "Click"
+ACTIVATION_EVENT = "CampusNetClick_ShowPanel_CQJTU_v1"
 
 
 def close_our_edge():
@@ -84,18 +85,31 @@ def notify(icon_obj, title, message):
 
 
 def main():
+    autostart = len(sys.argv) == 2 and sys.argv[1] == "--autostart"
     # Keep CLI compatibility when someone passes --once / --install / --help.
-    if len(sys.argv) > 1:
+    if len(sys.argv) > 1 and not autostart:
         watchdog.main()
         return 0
 
     mutex = watchdog.acquire_single_instance()
     if mutex is None:
-        watchdog.info("another watchdog instance is already running; exiting")
-        show_already_running()
+        watchdog.info("another watchdog instance is already running; activating main window")
+        if not autostart:
+            try:
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)
+            except Exception:
+                pass
+            if not modern_ui.signal_activation_event(ACTIVATION_EVENT):
+                watchdog.warn("activation event unavailable; showing fallback message")
+                show_already_running()
         return 0
 
     stop_event = threading.Event()
+    try:
+        startup_manager.refresh_if_enabled(STARTUP_ID)
+    except Exception as exc:
+        watchdog.warn("autostart refresh failed: %r" % (exc,))
+    activation_event = modern_ui.create_activation_event(ACTIVATION_EVENT)
     worker = threading.Thread(
         target=watchdog.run_daemon,
         args=(stop_event, mutex),
@@ -115,6 +129,22 @@ def main():
             name="panel-launcher",
             daemon=True,
         ).start()
+
+    def on_activate_request():
+        watchdog.info("open-main-window request received")
+        open_panel("settings")
+
+    if activation_event:
+        threading.Thread(
+            target=modern_ui.listen_activation_event,
+            args=(activation_event, stop_event, on_activate_request, watchdog.info),
+            name="panel-activation-listener",
+            daemon=True,
+        ).start()
+
+    def on_open_panel(icon, item):
+        watchdog.info("tray menu: open main window clicked")
+        open_panel("settings")
 
     def on_settings(icon, item):
         watchdog.info("tray menu: settings clicked")
@@ -222,6 +252,8 @@ def main():
     )
 
     menu = pystray.Menu(
+        pystray.MenuItem("打开主窗口", on_open_panel, default=True),
+        pystray.Menu.SEPARATOR,
         pystray.MenuItem(
             lambda item: "状态：%s" % tray_visuals.state_label_zh(
                 tray_visuals.categorize_status(watchdog.get_status())
@@ -305,6 +337,9 @@ def main():
         threading.Thread(
             target=status_monitor, args=(icon_obj,), name="tray-status", daemon=True
         ).start()
+        if not autostart:
+            watchdog.info("desktop launch: opening main window")
+            open_panel("settings")
 
     watchdog.info("tray icon starting: %s" % APP_TITLE)
     try:
@@ -321,6 +356,10 @@ def main():
         stop_event.set()
         try:
             modern_ui.close_all_windows()
+        except Exception:
+            pass
+        try:
+            modern_ui.close_activation_event(activation_event)
         except Exception:
             pass
         close_our_edge()

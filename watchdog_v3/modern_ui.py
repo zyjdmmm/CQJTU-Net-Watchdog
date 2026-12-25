@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,6 +38,8 @@ _STATUS_PROVIDER = None
 _LOG_FUNC = None
 _PANEL_PROCS = []
 _PROCS_LOCK = threading.Lock()
+_OPEN_LOCK = threading.Lock()
+_LAST_OPEN_TS = 0.0
 
 
 PAGE_HTML = r"""<!doctype html>
@@ -317,6 +320,9 @@ input::placeholder { color: #a0aec0; }
 let currentTab = 'settings';
 function showTab(name) {
   currentTab = name === 'help' ? 'help' : 'settings';
+  document.title = currentTab === 'help'
+    ? '重庆交通大学网络看门狗 · 使用帮助'
+    : '重庆交通大学网络看门狗 · 设置与帮助';
   document.getElementById('pane-settings').hidden = currentTab !== 'settings';
   document.getElementById('pane-help').hidden = currentTab !== 'help';
   document.getElementById('tab-settings').classList.toggle('active', currentTab === 'settings');
@@ -567,29 +573,195 @@ def _open_window(url):
         return False
 
 
-def _close_windows_by_title():
-    """Close visible windows owned by OUR panel (matches the Chinese app title)."""
+def _prepare_user32():
+    user32 = ctypes.windll.user32
+    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    user32.IsWindowVisible.restype = ctypes.c_bool
+    user32.IsIconic.argtypes = [ctypes.c_void_p]
+    user32.IsIconic.restype = ctypes.c_bool
+    user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    user32.ShowWindow.restype = ctypes.c_bool
+    user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+    user32.BringWindowToTop.restype = ctypes.c_bool
+    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+    user32.SetForegroundWindow.restype = ctypes.c_bool
+    user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.PostMessageW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    user32.PostMessageW.restype = ctypes.c_bool
+    return user32
+
+
+def _panel_title_matches(title, tab=None):
+    if "重庆交通大学网络看门狗" not in title:
+        return False
+    if tab == "help":
+        return "使用帮助" in title
+    if tab == "settings":
+        return "设置与帮助" in title
+    return "设置与帮助" in title or "使用帮助" in title
+
+
+def _panel_window_handles(tab=None):
     if os.name != "nt":
-        return
+        return []
+    handles = []
     try:
-        user32 = ctypes.windll.user32
-        WM_CLOSE = 0x0010
-        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        user32 = _prepare_user32()
+        EnumWindowsProc = ctypes.WINFUNCTYPE(
+            ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p
+        )
 
         def _cb(hwnd, _lparam):
             try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
                 length = user32.GetWindowTextLengthW(hwnd)
                 if length > 0:
                     buf = ctypes.create_unicode_buffer(length + 1)
                     user32.GetWindowTextW(hwnd, buf, length + 1)
-                    title = buf.value
-                    if "重庆交通大学网络看门狗" in title and "设置与帮助" in title:
-                        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                    if _panel_title_matches(buf.value, tab):
+                        handles.append(hwnd)
             except Exception:
                 pass
             return True
 
         user32.EnumWindows(EnumWindowsProc(_cb), 0)
+    except Exception:
+        pass
+    return handles
+
+
+def _focus_existing_window(tab="settings", wait_seconds=0.0):
+    """Bring an existing main panel window to the front instead of opening another."""
+    if os.name != "nt":
+        return False
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while True:
+        handles = _panel_window_handles(tab)
+        if handles:
+            try:
+                user32 = _prepare_user32()
+                hwnd = handles[0]
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                else:
+                    user32.ShowWindow(hwnd, 5)  # SW_SHOW
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+                return True
+            except Exception:
+                pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _close_windows_by_title():
+    """Close visible windows owned by OUR panel (matches the Chinese app title)."""
+    if os.name != "nt":
+        return
+    try:
+        user32 = _prepare_user32()
+        for hwnd in _panel_window_handles():
+            user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+    except Exception:
+        pass
+
+
+def create_activation_event(name):
+    """Create the auto-reset Win32 event used to wake an already-running instance."""
+    if os.name != "nt":
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateEventW.restype = ctypes.c_void_p
+        kernel32.CreateEventW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_bool,
+            ctypes.c_bool,
+            ctypes.c_wchar_p,
+        ]
+        handle = kernel32.CreateEventW(None, False, False, name)
+        return handle or None
+    except Exception:
+        return None
+
+
+def signal_activation_event(name, wait_seconds=1.5):
+    """Signal the existing instance to open its main window (retry during startup)."""
+    if os.name != "nt":
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenEventW.restype = ctypes.c_void_p
+        kernel32.OpenEventW.argtypes = [ctypes.c_uint, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+        kernel32.SetEvent.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+    except Exception:
+        return False
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while True:
+        try:
+            handle = kernel32.OpenEventW(0x0002, False, name)  # EVENT_MODIFY_STATE
+            if handle:
+                try:
+                    return bool(kernel32.SetEvent(handle))
+                finally:
+                    kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.12)
+
+
+def listen_activation_event(handle, stop_event, callback, log_func=None):
+    """Wait for activation requests from subsequent double-clicks until exit."""
+    if os.name != "nt" or not handle:
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    except Exception:
+        return
+    while not stop_event.is_set():
+        rc = kernel32.WaitForSingleObject(handle, 250)
+        if rc == 0:  # WAIT_OBJECT_0
+            if stop_event.is_set():
+                break
+            try:
+                callback()
+            except Exception as exc:
+                if log_func is not None:
+                    try:
+                        log_func("activation callback failed: %r" % (exc,))
+                    except Exception:
+                        pass
+        elif rc == 0x102:  # WAIT_TIMEOUT
+            continue
+        else:
+            time.sleep(0.5)
+
+
+def close_activation_event(handle):
+    if os.name != "nt" or not handle:
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        kernel32.CloseHandle(handle)
     except Exception:
         pass
 
@@ -619,28 +791,55 @@ def close_all_windows():
     _close_windows_by_title()
 
 
+def _has_live_panel_process():
+    with _PROCS_LOCK:
+        _PANEL_PROCS[:] = [proc for proc in _PANEL_PROCS if proc.poll() is None]
+        return bool(_PANEL_PROCS)
+
+
 def open_panel(tab="settings", status_provider=None, log_func=None):
-    """Open the modern browser-style panel in an Edge app window."""
-    global _STATUS_PROVIDER, _LOG_FUNC
+    """Open (or focus) the modern browser-style panel in an Edge app window."""
+    global _STATUS_PROVIDER, _LOG_FUNC, _LAST_OPEN_TS
     if status_provider is not None:
         _STATUS_PROVIDER = status_provider
     if log_func is not None:
         _LOG_FUNC = log_func
-    try:
-        port = _ensure_server()
-        path = "/?tab=help" if tab == "help" else "/?tab=settings"
-        url = "http://127.0.0.1:%d%s" % (port, path)
-        ok = _open_window(url)
-        if log_func is not None:
-            try:
-                log_func("panel opened: tab=%s url=%s ok=%s" % (tab, url, ok))
-            except Exception:
-                pass
-        return ok
-    except Exception as exc:
-        if log_func is not None:
-            try:
-                log_func("panel open failed: %r" % (exc,))
-            except Exception:
-                pass
-        return False
+    with _OPEN_LOCK:
+        try:
+            if _focus_existing_window(tab):
+                if log_func is not None:
+                    try:
+                        log_func("panel focused existing window: tab=%s" % tab)
+                    except Exception:
+                        pass
+                return True
+            # A second click may arrive right after the first window was spawned;
+            # wait briefly for Edge to create its window before spawning another.
+            if _LAST_OPEN_TS and (time.monotonic() - _LAST_OPEN_TS) < 10.0:
+                if _has_live_panel_process() and _focus_existing_window(
+                    tab, wait_seconds=1.8
+                ):
+                    if log_func is not None:
+                        try:
+                            log_func("panel focused freshly-opened window: tab=%s" % tab)
+                        except Exception:
+                            pass
+                    return True
+            port = _ensure_server()
+            path = "/?tab=help" if tab == "help" else "/?tab=settings"
+            url = "http://127.0.0.1:%d%s" % (port, path)
+            _LAST_OPEN_TS = time.monotonic()
+            ok = _open_window(url)
+            if log_func is not None:
+                try:
+                    log_func("panel opened: tab=%s url=%s ok=%s" % (tab, url, ok))
+                except Exception:
+                    pass
+            return ok
+        except Exception as exc:
+            if log_func is not None:
+                try:
+                    log_func("panel open failed: %r" % (exc,))
+                except Exception:
+                    pass
+            return False
