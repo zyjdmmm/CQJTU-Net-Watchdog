@@ -12,8 +12,9 @@ public final class AppConfig {
     public static final String DEFAULT_ACCOUNT = "";
     public static final String DEFAULT_PASSWORD = "";
     public static final String DEFAULT_ISP = "telecom";
-    public static final String DEFAULT_AC_IP = "172.30.20.254";
-    public static final String DEFAULT_AC_NAME = "Ruijie_Ac_e7b008";
+    // No hardcoded AC: empty means auto-extract from the portal redirect/body.
+    public static final String DEFAULT_AC_IP = "";
+    public static final String DEFAULT_AC_NAME = "";
 
     public static final String PORTAL_HOST = "172.19.7.17";
     public static final String PORTAL_URL = "http://172.19.7.17/";
@@ -40,10 +41,10 @@ public final class AppConfig {
         String pwd = sp.getString("password", "");
         s.password = pwd == null ? "" : pwd;
         s.isp = normalizeIsp(sp.getString("isp", DEFAULT_ISP));
-        String acIp = sp.getString("ac_ip", DEFAULT_AC_IP);
-        s.acIp = trimToDefault(acIp, DEFAULT_AC_IP);
-        String acName = sp.getString("ac_name", DEFAULT_AC_NAME);
-        s.acName = trimToDefault(acName, DEFAULT_AC_NAME);
+        String acIp = sp.getString("ac_ip", "");
+        s.acIp = acIp == null ? "" : acIp.trim();
+        String acName = sp.getString("ac_name", "");
+        s.acName = acName == null ? "" : acName.trim();
         return s;
     }
 
@@ -53,8 +54,8 @@ public final class AppConfig {
         e.putString("account", account == null ? "" : account.trim());
         e.putString("password", password == null ? "" : password);
         e.putString("isp", normalizeIsp(isp));
-        e.putString("ac_ip", trimToDefault(acIp, DEFAULT_AC_IP));
-        e.putString("ac_name", trimToDefault(acName, DEFAULT_AC_NAME));
+        e.putString("ac_ip", acIp == null ? "" : acIp.trim());
+        e.putString("ac_name", acName == null ? "" : acName.trim());
         e.putBoolean("configured", true);
         e.apply();
     }
@@ -89,9 +90,4 @@ public final class AppConfig {
         return DEFAULT_ISP;
     }
 
-    private static String trimToDefault(String v, String def) {
-        if (v == null) return def;
-        String t = v.trim();
-        return t.isEmpty() ? def : t;
     }
-}

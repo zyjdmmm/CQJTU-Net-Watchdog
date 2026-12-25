@@ -127,17 +127,17 @@
           </div>
 
           <details class="advanced">
-            <summary>高级：AC 参数（默认已填好，一般不用改）</summary>
+            <summary>高级：手动覆盖 AC 参数（一般留空，自动动态提取）</summary>
             <div class="adv-body">
               <div class="field">
                 <label for="acIp">wlan_ac_ip</label>
-                <div class="input-wrap"><input id="acIp" type="text" spellcheck="false" autocapitalize="off"></div>
+                <div class="input-wrap"><input id="acIp" type="text" spellcheck="false" autocapitalize="off" placeholder="留空=自动从门户动态提取"></div>
               </div>
               <div class="field">
                 <label for="acName">wlan_ac_name</label>
-                <div class="input-wrap"><input id="acName" type="text" spellcheck="false" autocapitalize="off"></div>
+                <div class="input-wrap"><input id="acName" type="text" spellcheck="false" autocapitalize="off" placeholder="留空=自动从门户动态提取"></div>
               </div>
-              <div class="field-note">缺少 AC 参数会导致门户返回“成功”但实际没有建立会话的“假成功”。</div>
+              <div class="field-note">AC 参数不再硬编码。留空时按“门户跳转动态提取 → 空值直连 → 旧 Wi-Fi AC 兜底”的顺序尝试；只有换用其他 AC 时才需要手动填写。</div>
             </div>
           </details>
 
@@ -154,12 +154,11 @@
       <div class="help-grid">
         <div class="help-card ac-card">
           <h3>关键请求参数：AC 上下文（避免“假成功”）</h3>
-          <p>登录请求必须带上当前 WLAN 的 AC 参数，否则门户可能返回成功，但实际没有建立有效会话，访问百度仍然失败，也就是“假成功”。</p>
+          <p>AC 参数不再硬编码：掉线时先不跟随重定向探测门户跳转，从 <span class="code">Location</span> 或页面正文动态提取 <span class="code">wlanacip</span>、<span class="code">wlanacname</span>、<span class="code">wlanuserip</span>。</p>
           <div class="ac-params">
-            <span class="param-pill">wlan_ac_ip = 172.30.20.254</span>
-            <span class="param-pill">wlan_ac_name = Ruijie_Ac_e7b008</span>
+            <span class="param-pill">手动覆盖（可选）→ 动态提取 → 空值直连 → 旧 Wi-Fi AC 兜底</span>
           </div>
-          <p>登录接口：<span class="code">:801/eportal/portal/login</span>；注销接口：<span class="code">:801/eportal/portal/logout</span>；账号格式：<span class="code">,0,账号@运营商后缀</span>。MAC 使用占位符 <span class="code">000000000000</span> 即可，无需注入或修改 MAC。</p>
+          <p>登录接口：<span class="code">:801/eportal/portal/login</span>；注销接口：<span class="code">:801/eportal/portal/logout</span>；状态接口：<span class="code">/drcom/chkstatus</span>；账号格式：<span class="code">,0,账号@运营商后缀</span>。MAC 使用占位符 <span class="code">000000000000</span> 即可，无需注入或修改 MAC。</p>
         </div>
 
         <div class="help-card">
@@ -167,8 +166,8 @@
           <ol class="steps">
             <li>固定使用当前 Wi-Fi 网卡检测 <span class="code">https://www.baidu.com</span> 是否真正可达，不受默认移动数据影响。</li>
             <li>检测到断线时，读取手机当前 Wi-Fi 的 IPv4 地址作为 <span class="code">wlan_user_ip</span>。</li>
-            <li>先请求真实注销接口 <span class="code">/eportal/portal/logout</span>。</li>
-            <li>再用手机当前 IP、账号、密码、运营商后缀和 AC 参数请求真实登录接口。</li>
+            <li>请求 <span class="code">/drcom/chkstatus</span> 查看真实在线状态；只有门户显示在线但百度不通（假死会话）或登录提示会话冲突时，才先请求注销接口 <span class="code">/eportal/portal/logout</span>，否则直接登录。</li>
+            <li>按 AC 候选顺序（手动覆盖 → 动态提取 → 空值 → 旧 Wi-Fi AC 兜底）用手机当前 IP、账号、密码和运营商后缀请求真实登录接口，每次都以百度真正可达为准。</li>
             <li>25 秒内百度可达才算成功；失败会显示“恢复失败”并继续自动重试。</li>
           </ol>
         </div>

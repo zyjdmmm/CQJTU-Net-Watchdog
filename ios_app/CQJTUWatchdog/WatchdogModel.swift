@@ -47,8 +47,8 @@ final class WatchdogModel: ObservableObject {
         account = d.string(forKey: "account") ?? ""
         password = KeychainStore.read("password")
         isp = ISP.normalize(d.string(forKey: "isp") ?? "telecom")
-        acIp = d.string(forKey: "ac_ip") ?? PortalConfig.defaultAcIp
-        acName = d.string(forKey: "ac_name") ?? PortalConfig.defaultAcName
+        acIp = d.string(forKey: "ac_ip") ?? ""
+        acName = d.string(forKey: "ac_name") ?? ""
     }
 
     var isConfigured: Bool {

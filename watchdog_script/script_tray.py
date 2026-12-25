@@ -118,6 +118,27 @@ def main():
     def make_isp_checked(code):
         return lambda item: config_store.load_settings().get("isp") == code
 
+    def make_network_mode_handler(code):
+        def _handler(icon, item):
+            try:
+                cfg = config_store.save_preferences(network_mode=code)
+                script_watchdog.info(
+                    "tray menu: network_mode changed to %s" % cfg.get("network_mode")
+                )
+                notify(
+                    icon,
+                    APP_NAME,
+                    "网络模式已切换为：%s\n下次重连将立即生效。"
+                    % config_store.NETWORK_MODE_LABEL.get(code, code),
+                )
+            except Exception as exc:
+                script_watchdog.warn("tray menu: change network_mode failed: %r" % (exc,))
+                open_panel("settings")
+        return _handler
+
+    def make_network_mode_checked(code):
+        return lambda item: config_store.load_settings().get("network_mode") == code
+
     def on_toggle_startup(icon, item):
         try:
             enabled = startup_manager.toggle(STARTUP_ID)
@@ -158,6 +179,16 @@ def main():
             for code, label, _suffix in config_store.ISP_CHOICES
         ]
     )
+    network_mode_menu = pystray.Menu(
+        *[
+            pystray.MenuItem(
+                label,
+                make_network_mode_handler(code),
+                checked=make_network_mode_checked(code),
+            )
+            for code, label in config_store.NETWORK_MODE_CHOICES
+        ]
+    )
 
     menu = pystray.Menu(
         pystray.MenuItem(
@@ -170,6 +201,7 @@ def main():
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("设置账号密码...", on_settings),
         pystray.MenuItem("运营商", isp_menu),
+        pystray.MenuItem("网络模式", network_mode_menu),
         pystray.MenuItem(
             "开机启动",
             on_toggle_startup,
@@ -177,7 +209,7 @@ def main():
         ),
         pystray.MenuItem("使用帮助", on_help),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("立即重连（注销 -> 登录）", on_reconnect),
+        pystray.MenuItem("立即重连", on_reconnect),
         pystray.MenuItem("退出", on_exit),
     )
     base_icon = tray_visuals.load_icon(RESOURCE_DIR, (0, 132, 138, 255))

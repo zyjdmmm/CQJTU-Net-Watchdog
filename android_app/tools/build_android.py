@@ -41,8 +41,8 @@ KEYSTORE = os.path.join(APP, "keystore", "campusnet.keystore")
 KS_PROPERTIES = os.path.join(APP, "keystore", "keystore.properties")
 KS_ALIAS = "campusnet"
 FINAL_NAME = "重庆交通大学网络看门狗-Android版.apk"
-VERSION_CODE = "2"
-VERSION_NAME = "2.0"
+VERSION_CODE = "3"
+VERSION_NAME = "2.1"
 
 
 def load_or_create_keystore_password():
@@ -96,8 +96,9 @@ def host_selftest():
     print("STEP host url selftest", flush=True)
     os.makedirs(HOST_CLASSES, exist_ok=True)
     src = os.path.join(APP, "java", "com", "cqjtu", "campusnet", "PortalUrls.java")
+    src_ctx = os.path.join(APP, "java", "com", "cqjtu", "campusnet", "PortalContext.java")
     test = os.path.join(HERE, "PortalUrlsSelfTest.java")
-    run([JAVAC, "-encoding", "UTF-8", "-d", HOST_CLASSES, src, test])
+    run([JAVAC, "-encoding", "UTF-8", "-d", HOST_CLASSES, src, src_ctx, test])
     out = run([JAVA, "-cp", HOST_CLASSES, "PortalUrlsSelfTest"], capture=True)
     print(out.strip(), flush=True)
 

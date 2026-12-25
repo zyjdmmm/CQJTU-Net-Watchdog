@@ -23,9 +23,9 @@ import java.util.concurrent.TimeUnit;
  * Foreground watchdog service.
  *
  * Every 5 seconds it checks real baidu reachability through the active Wi-Fi
- * network. When baidu is unreachable it performs the exact working portal flow:
- *   HTTP logout (real endpoint) -> HTTP login (with AC context + phone Wi-Fi IP)
- *   -> poll baidu for up to 25 seconds; only real baidu success counts.
+ * network. When baidu is unreachable it probes dynamic AC context, queries
+ * /drcom/chkstatus, logs out first only for a fake-online session or a login
+ * conflict, then tries dynamic AC candidates and verifies real baidu access.
  */
 public class WatchdogService extends Service {
     private static final String TAG = "CampusNetWatchdog";
@@ -277,7 +277,7 @@ public class WatchdogService extends Service {
                 return;
             }
             Log.i(TAG, "network OFFLINE ip=" + ip + "; starting recovery");
-            updateState("recovering", "正在恢复", "检测到断线，正在注销并登录...", true, ip);
+            updateState("recovering", "正在恢复", "检测到断线，正在恢复登录...", true, ip);
             doRecover(wifi, ip);
         } catch (Throwable t) {
             Log.e(TAG, "check failed: " + t, t);
@@ -302,7 +302,7 @@ public class WatchdogService extends Service {
                 return;
             }
             Log.i(TAG, "manual recovery start ip=" + ip);
-            updateState("recovering", "正在恢复", "手动重连：正在注销并重新登录...", true, ip);
+            updateState("recovering", "正在恢复", "手动重连：正在恢复登录...", true, ip);
             doRecover(wifi, ip);
         } catch (Throwable t) {
             Log.e(TAG, "manual recovery failed: " + t, t);
@@ -310,48 +310,113 @@ public class WatchdogService extends Service {
         }
     }
 
+    private void recoverySuccess(long begin, String ip) {
+        long sec = Math.max(1L, (System.currentTimeMillis() - begin) / 1000L);
+        WatchdogState.setRecoverResult("成功");
+        updateState("online", "在线", "已自动重连，百度可达（约 " + sec + " 秒）", true, ip);
+        Log.i(TAG, "recovery SUCCESS in " + sec + "s");
+    }
+
     private void doRecover(Network wifi, String ip) {
         long begin = System.currentTimeMillis();
-        if (ip == null || ip.isEmpty()) {
-            ip = NetworkHelper.getWifiIp(connectivityManager, wifi, this);
+        long deadline = begin + LOGIN_VERIFY_TIMEOUT_MS;
+        AppConfig.Settings settings = AppConfig.load(this);
+
+        PortalClient.ChkStatus chk = PortalClient.queryChkstatus(wifi);
+        if (chk.parsed) {
+            Log.i(TAG, "chkstatus: online=" + chk.online + " ip=" + (chk.ip.isEmpty() ? "-" : chk.ip)
+                    + " account=" + maskAccount(chk.account));
+        } else {
+            Log.i(TAG, "chkstatus unavailable");
         }
+
+        PortalClient.ProbeResult probe = PortalClient.probePortalContext(wifi);
+        if (ip == null || ip.isEmpty()) ip = probe.context.userIp;
         if (ip == null || ip.isEmpty()) {
             WatchdogState.setRecoverResult("失败");
-            updateState("offline", "无法获取 Wi-Fi IP", "等待 DHCP 分配地址后自动重试", true, "");
-            Log.w(TAG, "recovery aborted: no wifi ip");
+            updateState("offline", "无法获取本机 IP", "等待 Wi-Fi 或门户 wlanuserip 后自动重试", true, "");
+            Log.w(TAG, "recovery aborted: no local ip or portal wlanuserip");
             return;
         }
 
-        AppConfig.Settings settings = AppConfig.load(this);
-        Log.i(TAG, "recovery start: HTTP logout -> HTTP login ip=" + ip + " ac=" + settings.acIp + " isp=" + settings.isp);
-        PortalClient.logout(ip, wifi);
-        if (!sleepQuiet(400)) return;
-        if (stopping || !WatchdogState.running) return;
-
-        PortalClient.HttpResult loginResult = PortalClient.login(settings, ip, wifi);
-        if (loginResult.status == 0) {
-            Log.w(TAG, "login transport error: " + PortalClient.summary(loginResult.body));
-        }
-
-        long deadline = System.currentTimeMillis() + LOGIN_VERIFY_TIMEOUT_MS;
-        while (System.currentTimeMillis() < deadline) {
+        boolean loggedOut = false;
+        boolean fakeOnline = chk.parsed && chk.online;
+        if (fakeOnline) {
+            Log.i(TAG, "portal reports ONLINE but baidu unreachable -> fake session; logout first");
+            PortalClient.logout(ip, wifi);
+            loggedOut = true;
+            if (!sleepQuiet(400)) return;
             if (stopping || !WatchdogState.running) return;
-            if (PortalClient.isBaiduReachable(wifi)) {
-                if (stopping || !WatchdogState.running) return;
-                long sec = Math.max(1L, (System.currentTimeMillis() - begin) / 1000L);
-                WatchdogState.setRecoverResult("成功");
-                updateState("online", "在线", "已自动重连，百度可达（约 " + sec + " 秒）", true, ip);
-                Log.i(TAG, "recovery SUCCESS in " + sec + "s");
-                return;
+            probe = PortalClient.probePortalContext(wifi);
+        } else {
+            Log.i(TAG, "portal reports OFFLINE/unknown -> direct login without logout");
+        }
+
+        // Android phones are always Wi-Fi clients, so legacy Wi-Fi AC is the
+        // allowed last fallback after manual -> dynamic -> empty candidates.
+        java.util.List<String[]> candidates = PortalUrls.buildAcCandidates(
+                settings.acIp, settings.acName,
+                probe.context.acIp, probe.context.acName, true);
+        StringBuilder candLog = new StringBuilder();
+        for (int i = 0; i < candidates.size(); i++) {
+            String[] c = candidates.get(i);
+            if (i > 0) candLog.append(", ");
+            candLog.append("#").append(i + 1).append("[").append(c[2])
+                    .append(" ac_ip=").append(c[0].isEmpty() ? "(empty)" : c[0])
+                    .append(" ac_name=").append(c[1].isEmpty() ? "(empty)" : c[1]).append("]");
+        }
+        Log.i(TAG, "recovery start: ip=" + ip + " isp=" + settings.isp
+                + " ac_candidates=" + candLog);
+
+        for (String[] candidate : candidates) {
+            if (System.currentTimeMillis() >= deadline) break;
+            if (stopping || !WatchdogState.running) return;
+            String acIp = candidate[0];
+            String acName = candidate[1];
+            String source = candidate[2];
+            Log.i(TAG, "trying AC candidate source=" + source
+                    + " ac_ip=" + (acIp.isEmpty() ? "(empty)" : acIp)
+                    + " ac_name=" + (acName.isEmpty() ? "(empty)" : acName));
+            PortalClient.HttpResult loginResult = PortalClient.login(settings, ip, wifi, acIp, acName);
+            if (PortalClient.isConflict(loginResult) && !loggedOut) {
+                Log.i(TAG, "session conflict detected -> logout once, retry same candidate");
+                PortalClient.logout(ip, wifi);
+                loggedOut = true;
+                if (!sleepQuiet(400)) return;
+                loginResult = PortalClient.login(settings, ip, wifi, acIp, acName);
             }
-            if (!sleepQuiet(1200)) return;
+            if (loginResult.status == 0) {
+                Log.w(TAG, "login transport error: " + PortalClient.summary(loginResult.body));
+            }
+            int resultCode = PortalClient.resultCode(loginResult.body);
+            long waitUntil = Math.min(deadline, System.currentTimeMillis() + (resultCode == 1 ? 3500L : 1200L));
+            while (System.currentTimeMillis() < waitUntil) {
+                if (stopping || !WatchdogState.running) return;
+                if (PortalClient.isBaiduReachable(wifi)) {
+                    recoverySuccess(begin, ip);
+                    return;
+                }
+                if (!sleepQuiet(600)) return;
+            }
         }
 
         if (stopping || !WatchdogState.running) return;
+        if (PortalClient.isBaiduReachable(wifi)) {
+            recoverySuccess(begin, ip);
+            return;
+        }
         WatchdogState.setRecoverResult("失败");
         updateState("offline", "恢复失败",
-                "已尝试注销和登录，但百度仍不可达；稍后自动重试，也可打开门户手动登录", true, ip);
+                "已尝试登录，但百度仍不可达；稍后自动重试，也可打开门户手动登录", true, ip);
         Log.w(TAG, "recovery FAILED: baidu still unreachable");
+    }
+
+    private static String maskAccount(String account) {
+        if (account == null || account.isEmpty()) return "-";
+        int at = account.indexOf('@');
+        if (at > 4) return account.substring(0, 4) + "***" + account.substring(at);
+        if (at >= 0) return "***" + account.substring(at);
+        return account.length() > 4 ? account.substring(0, 4) + "***" : "***";
     }
 
     private boolean sleepQuiet(long ms) {

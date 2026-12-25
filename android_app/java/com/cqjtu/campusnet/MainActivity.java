@@ -176,8 +176,8 @@ public class MainActivity extends Activity {
                 if (acc.isEmpty()) return errorJson("账号不能为空");
                 if (pwd.isEmpty()) return errorJson("密码不能为空");
                 String normalizedIsp = AppConfig.normalizeIsp(isp);
-                String normalizedAcIp = acIp == null || acIp.trim().isEmpty() ? AppConfig.DEFAULT_AC_IP : acIp.trim();
-                String normalizedAcName = acName == null || acName.trim().isEmpty() ? AppConfig.DEFAULT_AC_NAME : acName.trim();
+                String normalizedAcIp = acIp == null ? "" : acIp.trim();
+                String normalizedAcName = acName == null ? "" : acName.trim();
                 AppConfig.save(MainActivity.this, acc, pwd, normalizedIsp, normalizedAcIp, normalizedAcName);
                 Log.i(TAG, "settings saved isp=" + normalizedIsp + " ac_ip=" + normalizedAcIp);
                 return okJson();

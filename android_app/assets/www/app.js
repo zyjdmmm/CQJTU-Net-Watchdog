@@ -53,8 +53,8 @@
     var isp = s.isp || "telecom";
     if (!["telecom", "cmcc", "unicom", "campus"].includes(isp)) isp = "telecom";
     $("isp").value = isp;
-    $("acIp").value = s.acIp || "172.30.20.254";
-    $("acName").value = s.acName || "Ruijie_Ac_e7b008";
+    $("acIp").value = s.acIp || "";
+    $("acName").value = s.acName || "";
     settingsLoaded = true;
   }
 
@@ -147,8 +147,8 @@
     var account = $("account").value.trim();
     var password = $("password").value;
     var isp = $("isp").value || "telecom";
-    var acIp = $("acIp").value.trim() || "172.30.20.254";
-    var acName = $("acName").value.trim() || "Ruijie_Ac_e7b008";
+    var acIp = $("acIp").value.trim();
+    var acName = $("acName").value.trim();
     var errEl = $("saveState");
     errEl.hidden = true;
     if (!account) { errEl.textContent = "账号不能为空"; errEl.hidden = false; return; }
@@ -179,7 +179,7 @@
     if (!bridge) return;
     var res = parseJson(bridge.reconnectNow(), {});
     if (res.ok === false) { toast(res.error || "无法重连", true); return; }
-    toast("已请求立即重连，正在注销并登录…");
+    toast("已请求立即重连，正在恢复登录…");
     setTimeout(refresh, 500);
   }
 

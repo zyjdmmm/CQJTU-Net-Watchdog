@@ -53,15 +53,22 @@ def redact(text):
     return s
 
 
+def _opener_no_proxy(ssl_unverified=False):
+    """Always bypass system proxy for portal / external probe requests."""
+    handlers = [urllib.request.ProxyHandler({})]
+    if ssl_unverified:
+        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+    return urllib.request.build_opener(*handlers)
+
+
 def check_online(timeout=5.0):
-    """Real reachability test. Only this counts as 'network restored'."""
-    ctx = ssl._create_unverified_context()
+    """Real reachability test through ProxyHandler({}). Only this counts as restored."""
     req = urllib.request.Request(
         BAIDU_URL,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with _opener_no_proxy(ssl_unverified=True).open(req, timeout=timeout) as resp:
             body = resp.read(4096).decode("utf-8", "ignore").lower()
             return resp.status == 200 and "baidu" in body
     except Exception:
@@ -151,7 +158,7 @@ def _http_json(path, method="GET", timeout=3.0):
     req = urllib.request.Request(
         "http://127.0.0.1:%d%s" % (CDP_PORT, path), method=method
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _opener_no_proxy().open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", "ignore"))
 
 

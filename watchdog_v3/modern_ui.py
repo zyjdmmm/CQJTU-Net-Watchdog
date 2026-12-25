@@ -234,6 +234,29 @@ input::placeholder { color: #a0aec0; }
           </select>
           <div class="hint" style="margin:8px 0 0;font-size:12px;">与学校门户登录页的运营商选项一致；保存后会写入本机配置，下次重连立即使用。</div>
         </div>
+        <div class="field">
+          <label for="network_mode">网络模式</label>
+          <select id="network_mode" name="network_mode">
+            <option value="auto">自动（有线优先）</option>
+            <option value="wired">仅限有线</option>
+            <option value="wifi">仅限无线</option>
+          </select>
+          <div class="hint" style="margin:8px 0 0;font-size:12px;">默认“自动”：检测到有效有线以太网 IP 就直接走有线，不会强制连接 Wi-Fi；Wi-Fi 软/硬件开关关闭时自动跳过连接，不再反复等待。</div>
+        </div>
+        <div class="field">
+          <label for="ssid">Wi-Fi 名称（SSID）</label>
+          <input id="ssid" name="ssid" type="text" placeholder="cqjtu-wlan" spellcheck="false">
+          <div class="hint" style="margin:8px 0 0;font-size:12px;">仅无线模式下用于连接校园网，默认 <span class="code">cqjtu-wlan</span>，可按需修改。</div>
+        </div>
+        <div class="field">
+          <label for="ac_ip">手动覆盖 AC IP（可选，正常请留空）</label>
+          <input id="ac_ip" name="ac_ip" type="text" placeholder="留空自动从门户跳转中提取" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="ac_name">手动覆盖 AC 名称（可选，正常请留空）</label>
+          <input id="ac_name" name="ac_name" type="text" placeholder="留空自动从门户跳转中提取" spellcheck="false">
+          <div class="hint" style="margin:8px 0 0;font-size:12px;">登录时 AC 候选顺序：手动覆盖 → 门户动态提取 → 空值（有线直连）→ 仅当前确认为无线时才用历史 AC 兜底。有线环境不要填写历史 AC。</div>
+        </div>
         <div class="form-row">
           <button id="saveBtn" class="btn" type="submit">保存设置</button>
           <span id="saveState" class="hint" style="margin:0;"></span>
@@ -247,13 +270,14 @@ input::placeholder { color: #a0aec0; }
       <p class="hint">只认一个标准：https://www.baidu.com 真正可达。断线或恢复时，托盘会弹出通知，图标也会变成醒目的大号标记。</p>
       <div class="help-grid">
         <div class="help-card ac-card">
-          <h3>关键请求参数：AC 上下文（避免“假成功”）</h3>
-          <p>登录请求必须带上当前 WLAN 的 AC 参数，否则门户可能返回成功，但实际没有建立有效会话，访问百度仍然失败。</p>
+          <h3>关键请求参数：AC 上下文改为动态获取（避免“假成功”和换 AC 失效）</h3>
+          <p>不再把无线 AC 写死。掉线时会禁止跟随重定向探测门户跳转，从 <span class="code">Location</span> 或响应正文中动态提取：</p>
           <div class="ac-params">
-            <span class="param-pill">wlan_ac_ip = 172.30.20.254</span>
-            <span class="param-pill">wlan_ac_name = Ruijie_Ac_e7b008</span>
+            <span class="param-pill">wlanacip</span>
+            <span class="param-pill">wlanacname</span>
+            <span class="param-pill">wlanuserip</span>
           </div>
-          <p>登录接口 <span class="code">:801/eportal/portal/login</span>；注销接口 <span class="code">:801/eportal/portal/logout</span>。账号格式为 <span class="code">,0,账号@运营商后缀</span>：电信 <span class="code">@telecom</span>、移动 <span class="code">@cmcc</span>、联通 <span class="code">@unicom</span>、校园网（无后缀）。MAC 使用占位符 <span class="code">000000000000</span> 即可，无需注入或修改 MAC。</p>
+          <p>AC 候选顺序：手动覆盖（可选）→ 门户动态提取 → 空值（适配有线直连）→ 仅当当前确认为无线接入时才把历史 AC 作为最后兜底。所有门户和外网探针请求都通过 <span class="code">ProxyHandler({})</span> 绕过系统代理。登录接口 <span class="code">:801/eportal/portal/login</span>；注销接口 <span class="code">:801/eportal/portal/logout</span>。账号格式为 <span class="code">,0,账号@运营商后缀</span>：电信 <span class="code">@telecom</span>、移动 <span class="code">@cmcc</span>、联通 <span class="code">@unicom</span>、校园网（无后缀）。</p>
         </div>
         <div class="help-card">
           <h3>状态图标与弹窗</h3>
@@ -261,25 +285,26 @@ input::placeholder { color: #a0aec0; }
         </div>
         <div class="help-card">
           <h3>正式版 · Windows 版</h3>
-          <p>每 3 秒检测一次百度；断网时自动执行 HTTP 注销 → HTTP 登录（包含上面的 AC 参数与所选运营商），约 2 秒即可恢复。右键托盘图标可设置账号密码、运营商、开机启动和退出。</p>
+          <p>每 3 秒检测一次百度；断网时先查询 <span class="code">/drcom/chkstatus</span> 的在线状态、IP、账号、流量和时长，仅在“假死在线”或登录提示会话冲突时才先注销。网络模式支持自动（有线优先）、仅限有线、仅限无线；有线可用时跳过 Wi-Fi 连接，Wi-Fi 软/硬件关闭时立即跳过并记录提示。</p>
         </div>
         <div class="help-card">
           <h3>测试用 · 手动点击测试版</h3>
-          <p>仅用于测试：用真实 Edge 浏览器模拟手动操作（打开真实手动登录页、选择对应运营商、填写账号密码、点击登录）。正式使用请使用上面的 Windows 版。</p>
+          <p>仅用于测试：同样优先使用物理有线/无线网卡，不强制连 Wi-Fi，并从门户动态获取 AC 参数；用真实 Edge 浏览器模拟手动操作（填写账号密码、选择运营商、点击登录）。正式使用请使用上面的 Windows 版。</p>
         </div>
         <div class="help-card">
           <h3>恢复流程</h3>
           <ol class="steps">
-            <li>检测百度是否真实可达；</li>
-            <li>确认 WLAN 连接到 cqjtu-wlan；</li>
-            <li>门户注销（真实注销接口）；</li>
-            <li>门户登录（带 AC 参数和运营商）；</li>
+            <li>检测百度是否真实可达（绕过代理）；</li>
+            <li>按网络模式选择物理有线或无线网卡，不强制连 Wi-Fi；</li>
+            <li>请求 /drcom/chkstatus 获取真实门户状态；</li>
+            <li>仅假死在线或会话冲突时先注销，否则直接登录；</li>
+            <li>动态提取 AC 并按候选列表逐个尝试登录；</li>
             <li>验证百度可达后才算成功。</li>
           </ol>
         </div>
         <div class="help-card">
           <h3>常见问题</h3>
-          <p>如果一直显示离线，请先确认已连接 <span class="code">cqjtu-wlan</span>；若登录失败，检查账号密码和运营商是否填写正确。首次使用需要右键托盘图标填写自己的账号密码。发布版本不包含任何人的账号密码。</p>
+          <p>有线环境请保持“自动”或“仅限有线”；如果 Wi-Fi 开关关闭，日志会记录 WLAN radio OFF 并直接跳过，不会阻塞等待。登录失败时先检查账号密码和运营商；仍失败可核对日志中的动态 AC 提取结果。首次使用需要右键托盘图标填写自己的账号密码，发布版本不包含任何人的账号密码。</p>
         </div>
       </div>
     </section>
@@ -322,6 +347,10 @@ async function loadSettings() {
     document.getElementById('account').value = data.account || '';
     document.getElementById('password').value = data.password || '';
     document.getElementById('isp').value = data.isp || 'telecom';
+    document.getElementById('network_mode').value = data.network_mode || 'auto';
+    document.getElementById('ssid').value = data.ssid || 'cqjtu-wlan';
+    document.getElementById('ac_ip').value = data.ac_ip || '';
+    document.getElementById('ac_name').value = data.ac_name || '';
     document.getElementById('configPath').textContent = data.config_path || 'campus_settings.json';
   } catch (e) {
     toast('读取设置失败', true);
@@ -332,6 +361,10 @@ async function saveSettings(ev) {
   const account = document.getElementById('account').value.trim();
   const password = document.getElementById('password').value;
   const isp = document.getElementById('isp').value || 'telecom';
+  const network_mode = document.getElementById('network_mode').value || 'auto';
+  const ssid = document.getElementById('ssid').value.trim() || 'cqjtu-wlan';
+  const ac_ip = document.getElementById('ac_ip').value.trim();
+  const ac_name = document.getElementById('ac_name').value.trim();
   const btn = document.getElementById('saveBtn');
   if (!account || !password) { toast('请填写账号和密码', true); return; }
   btn.disabled = true;
@@ -340,11 +373,11 @@ async function saveSettings(ev) {
     const res = await fetch('/api/settings', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({account, password, isp})
+      body: JSON.stringify({account, password, isp, network_mode, ssid, ac_ip, ac_name})
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'save failed');
-    toast('已保存，看门狗会自动使用新账号和运营商');
+    toast('已保存，看门狗会自动使用新账号、运营商和网络模式');
     document.getElementById('saveState').textContent = '已保存';
   } catch (e) {
     toast('保存失败：' + (e.message || '未知错误'), true);
@@ -445,15 +478,26 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("invalid json")
             cfg = config_store.save_settings(
-                data.get("account"), data.get("password"), data.get("isp")
+                data.get("account"),
+                data.get("password"),
+                data.get("isp"),
+                data.get("network_mode"),
+                data.get("ssid"),
+                data.get("ac_ip"),
+                data.get("ac_name"),
             )
             if _LOG_FUNC is not None:
                 try:
+                    raw_account = str(cfg.get("account", ""))
+                    masked_account = (raw_account[:4] + "***") if len(raw_account) > 4 else "***"
                     _LOG_FUNC(
-                        "settings saved via panel: account=%s isp=%s password=*** file=%s"
+                        "settings saved via panel: account=%s isp=%s network_mode=%s ssid=%s ac_override=%s password=*** file=%s"
                         % (
-                            cfg.get("account", ""),
+                            masked_account,
                             cfg.get("isp", ""),
+                            cfg.get("network_mode", ""),
+                            cfg.get("ssid", ""),
+                            bool(cfg.get("ac_ip") or cfg.get("ac_name")),
                             config_store.config_path(),
                         )
                     )

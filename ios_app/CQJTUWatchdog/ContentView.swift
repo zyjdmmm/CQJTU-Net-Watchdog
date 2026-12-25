@@ -163,13 +163,13 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
 
-            DisclosureGroup("高级：AC 参数（一般不用改）", isExpanded: $showAdvanced) {
+            DisclosureGroup("高级：手动覆盖 AC 参数（一般留空，自动动态提取）", isExpanded: $showAdvanced) {
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("wlan_ac_ip", text: $model.acIp)
+                    TextField("wlan_ac_ip（留空=自动提取）", text: $model.acIp)
                         .textFieldStyle(.roundedBorder)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("wlan_ac_name", text: $model.acName)
+                    TextField("wlan_ac_name（留空=自动提取）", text: $model.acName)
                         .textFieldStyle(.roundedBorder)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -222,7 +222,7 @@ struct ContentView: View {
             Button {
                 model.reconnectNow()
             } label: {
-                Label("立即重连（注销 -> 登录）", systemImage: "arrow.clockwise")
+                Label("立即重连（按需注销 -> 动态 AC 登录）", systemImage: "arrow.clockwise")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -246,7 +246,7 @@ struct ContentView: View {
                 .font(.headline)
             Text("1. 只认一个标准：https://www.baidu.com 真实可达。断线或恢复时会弹出本地通知。")
                 .font(.footnote)
-            Text("2. 恢复流程：确认 Wi-Fi IP -> 真实注销接口 :801/eportal/portal/logout -> 真实登录接口 :801/eportal/portal/login（必须带 AC 参数：wlan_ac_ip=172.30.20.254、wlan_ac_name=Ruijie_Ac_e7b008，以及所选运营商后缀）-> 验证百度可达。")
+            Text("2. 恢复流程：确认 Wi-Fi IP -> 不跟随重定向探测门户跳转并动态提取 wlanacip/wlanacname/wlanuserip -> 请求 /drcom/chkstatus；仅门户显示在线但百度不通（假死会话）或登录提示会话冲突时才先注销 -> 按“手动覆盖 → 动态提取 → 空值直连 → 旧 Wi-Fi AC 兜底”的顺序登录 -> 验证百度真正可达。")
                 .font(.footnote)
             Text("3. 必须连接 cqjtu-wlan；若系统提示此 Wi-Fi 无法访问互联网，请选择保持连接。")
                 .font(.footnote)

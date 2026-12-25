@@ -10,13 +10,14 @@
   cqjtu-net-watchdog watch         终端实时状态面板（Ctrl+C 退出）
   cqjtu-net-watchdog logs -f       查看/跟踪日志
   cqjtu-net-watchdog start|stop|restart
-  cqjtu-net-watchdog reconnect     立即手动执行一次 注销 -> 登录 -> 验证百度
+  cqjtu-net-watchdog reconnect     手动恢复（chkstatus -> 条件注销 -> 动态 AC 登录 -> 验证百度）
   cqjtu-net-watchdog once          执行一次检测，离线则自动恢复
   cqjtu-net-watchdog uninstall     卸载 systemd 服务与命令（保留配置）
   cqjtu-net-watchdog run           前台运行看门狗（systemd 使用）
 """
 import argparse
 import getpass
+import html
 import json
 import os
 import random
@@ -28,6 +29,7 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -35,17 +37,27 @@ from pathlib import Path
 
 APP_NAME = "重庆交通大学网络看门狗"
 EDITION = "Linux 版"
-VERSION = "2.0"
+VERSION = "2.1"
 
 PORTAL_HOST = "172.19.7.17"
 PORTAL_URL = "http://172.19.7.17/"
+CHKSTATUS_URL = "http://172.19.7.17/drcom/chkstatus?callback=dr1001&v=%d&lang=zh"
+PROBE_204_URL = "http://connect.rom.miui.com/generate_204"
 LOGOUT_ENDPOINT = "http://172.19.7.17:801/eportal/portal/logout"
 LOGIN_ENDPOINT = "http://172.19.7.17:801/eportal/portal/login"
 BAIDU_URL = "https://www.baidu.com/"
-WLAN_AC_IP = "172.30.20.254"
-WLAN_AC_NAME = "Ruijie_Ac_e7b008"
-WIFI_SSID = "cqjtu-wlan"
-WIFI_SSID_ALT = "CQJTU-WLAN"
+# Legacy Wi-Fi AC is ONLY a last-resort candidate when the current link is
+# confirmed wireless; wired Ethernet never sends it.
+LEGACY_WIFI_AC_IP = "172.30.20.254"
+LEGACY_WIFI_AC_NAME = "Ruijie_Ac_e7b008"
+DEFAULT_NETWORK_MODE = "auto"
+NETWORK_MODES = ("auto", "wired", "wifi")
+NETWORK_MODE_LABEL = {
+    "auto": "自动（有线优先）",
+    "wired": "仅限有线",
+    "wifi": "仅限无线",
+}
+DEFAULT_WIFI_SSID = "cqjtu-wlan"
 
 UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -93,6 +105,18 @@ _HTTP_OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({}),
     urllib.request.HTTPSHandler(context=_SSL_CONTEXT),
 )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    urllib.request.HTTPSHandler(context=_SSL_CONTEXT),
+    _NoRedirectHandler(),
+)
 _STOP = False
 
 
@@ -112,6 +136,15 @@ def isp_label(isp):
     return ISP_LABEL[normalize_isp(isp)]
 
 
+def normalize_network_mode(mode):
+    value = str(mode if mode is not None else "").strip().lower()
+    return value if value in NETWORK_MODES else DEFAULT_NETWORK_MODE
+
+
+def normalize_ssid(ssid):
+    return str(ssid if ssid is not None else "").strip() or DEFAULT_WIFI_SSID
+
+
 def load_config():
     data = {}
     try:
@@ -125,6 +158,10 @@ def load_config():
         "account": str(data.get("account") or "").strip(),
         "password": str(data.get("password") or ""),
         "isp": normalize_isp(data.get("isp")),
+        "network_mode": normalize_network_mode(data.get("network_mode")),
+        "ssid": normalize_ssid(data.get("ssid")),
+        "ac_ip": str(data.get("ac_ip") or "").strip(),
+        "ac_name": str(data.get("ac_name") or "").strip(),
     }
 
 
@@ -132,18 +169,30 @@ def config_configured(cfg):
     return bool(str(cfg.get("account") or "").strip() and str(cfg.get("password") or ""))
 
 
-def save_config(account, password, isp):
+def save_config(account, password, isp, network_mode=None, ssid=None, ac_ip=None, ac_name=None):
     account = str(account or "").strip()
     password = str(password or "")
     if not account:
         raise ValueError("账号不能为空")
     if not password:
         raise ValueError("密码不能为空")
+    old = load_config()
     isp = normalize_isp(isp)
+    data = {
+        "account": account,
+        "password": password,
+        "isp": isp,
+        "network_mode": normalize_network_mode(
+            network_mode if network_mode is not None else old.get("network_mode")
+        ),
+        "ssid": normalize_ssid(ssid if ssid is not None else old.get("ssid")),
+        "ac_ip": str(ac_ip if ac_ip is not None else old.get("ac_ip") or "").strip(),
+        "ac_name": str(ac_name if ac_name is not None else old.get("ac_name") or "").strip(),
+    }
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_FILE.with_suffix(".json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"account": account, "password": password, "isp": isp}, f, ensure_ascii=False, indent=2)
+        json.dump(data, f, ensure_ascii=False, indent=2)
     try:
         os.chmod(tmp, 0o600)
     except Exception:
@@ -308,36 +357,74 @@ def list_ipv4_interfaces():
     return items
 
 
-def detect_local_ip():
-    """Pick the real WLAN/physical LAN IPv4, never Clash/TUN fake-ip ranges."""
+def _iface_kind(iface):
+    lname = (iface or "").lower()
+    if not lname or any(w in lname for w in _VIRTUAL_WORDS):
+        return ""
+    if any(lname.startswith(p) for p in ("wlan", "wlp", "wlx", "wifi", "wl")):
+        return "wifi"
+    if any(lname.startswith(p) for p in ("enp", "eth", "eno", "ens", "enx")):
+        return "wired"
+    return "other"
+
+
+def resolve_network(cfg=None):
+    """Resolve physical link according to network_mode: auto (wired first),
+    wired (Ethernet only) or wifi (wireless only)."""
+    cfg = cfg or {}
+    mode = normalize_network_mode(cfg.get("network_mode"))
     default_iface = _default_route_iface()
-    best = None
+    buckets = {"wired": [], "wifi": [], "other": []}
     for iface, ip in list_ipv4_interfaces():
         if not _ip_usable(ip):
             continue
-        lname = (iface or "").lower()
-        if any(w in lname for w in _VIRTUAL_WORDS):
+        kind = _iface_kind(iface)
+        if not kind:
             continue
         score = 0
-        if any(lname.startswith(p) for p in ("wlan", "wlp", "wlx", "wifi", "wl")):
-            score += 120
-        elif any(lname.startswith(p) for p in ("enp", "eth", "eno", "ens", "enx")):
-            score += 50
-        elif lname:
-            score += 10
         if default_iface and iface == default_iface:
             score += 30
-        if best is None or score > best[0]:
-            best = (score, ip)
-    if best is not None:
-        return best[1]
+        if kind == "wired":
+            score += 50
+        elif kind == "wifi":
+            score += 40
+        buckets[kind].append((score, iface, ip))
+    for kind in buckets:
+        buckets[kind].sort(key=lambda item: item[0], reverse=True)
+    wired = buckets["wired"][0] if buckets["wired"] else None
+    wifi = buckets["wifi"][0] if buckets["wifi"] else None
+    other = buckets["other"][0] if buckets["other"] else None
+    if mode == "wired":
+        selected = wired
+    elif mode == "wifi":
+        selected = wifi
+    else:
+        selected = wired or wifi or other
+    link = _iface_kind(selected[1]) if selected else "none"
+    return {
+        "mode": mode,
+        "link": link or "none",
+        "ip": selected[2] if selected else "",
+        "adapter": (selected[1] if selected else ""),
+        "wired_ip": wired[2] if wired else "",
+        "wifi_ip": wifi[2] if wifi else "",
+    }
+
+
+def detect_local_ip(cfg=None):
+    """Selected physical IPv4 (auto=wired first; virtual/TUN ranges rejected)."""
+    ctx = resolve_network(cfg)
+    if ctx.get("ip"):
+        return ctx["ip"]
+    if ctx.get("mode") == "wired":
+        return ""
     # Last resort: UDP route lookup, still rejecting TUN fake-IP ranges.
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             s.connect((PORTAL_HOST, 80))
             ip = s.getsockname()[0]
-            if _ip_usable(ip) and not ip.startswith("198.18.") and not ip.startswith("198.19."):
+            if _ip_usable(ip):
                 return ip
         finally:
             s.close()
@@ -362,51 +449,93 @@ def current_wifi_ssid():
     return ""
 
 
-def ensure_wifi_connected():
-    """If Wi-Fi association is gone, ask NetworkManager to bring up cqjtu-wlan."""
-    ssid = current_wifi_ssid()
-    if ssid and ssid.lower() in (WIFI_SSID.lower(), WIFI_SSID_ALT.lower()) and detect_local_ip():
+def _wifi_radio_disabled():
+    nmcli = shutil.which("nmcli")
+    if not nmcli:
+        return False
+    rc, out = run_cmd([nmcli, "radio", "wifi"], timeout=4.0)
+    if rc == 0 and out.strip().lower() in ("disabled", "off"):
         return True
+    return False
+
+
+def ensure_wifi_connected(ssid=None):
+    """Bring up the configured SSID only when Wi-Fi radio is enabled."""
+    target = normalize_ssid(ssid)
+    wifi_ip = resolve_network({"network_mode": "wifi"}).get("wifi_ip") or ""
+    cur = current_wifi_ssid()
+    if wifi_ip and cur and cur.lower() == target.lower():
+        return True
+    if _wifi_radio_disabled():
+        log("ensure_wifi: WLAN radio is disabled; skipping nmcli connect")
+        return False
     nmcli = shutil.which("nmcli")
     if not nmcli:
         log("ensure_wifi: no usable WLAN IP and nmcli is unavailable")
         return False
-    log("ensure_wifi: current ssid=%r; trying saved NetworkManager profile" % (ssid,))
-    # Prefer an existing saved connection profile.
+    log("ensure_wifi: current ssid=%r; trying saved NetworkManager profile for %r" % (cur, target))
     rc, out = run_cmd([nmcli, "-t", "-f", "NAME,TYPE", "connection", "show"], timeout=5.0)
     if rc == 0:
         for line in out.splitlines():
             if ":" not in line:
                 continue
             name, ctype = line.rsplit(":", 1)
-            if "wireless" in ctype and name.strip().lower() in (WIFI_SSID.lower(), WIFI_SSID_ALT.lower()):
+            if "wireless" in ctype and name.strip().lower() == target.lower():
                 rc2, out2 = run_cmd([nmcli, "connection", "up", name.strip()], timeout=15.0)
                 log("ensure_wifi: nmcli connection up %r rc=%s out=%s" % (name.strip(), rc2, out2[:160]))
                 if rc2 == 0:
-                    return bool(detect_local_ip())
-    rc, out = run_cmd([nmcli, "device", "wifi", "connect", WIFI_SSID], timeout=18.0)
+                    return bool(resolve_network({"network_mode": "wifi"}).get("wifi_ip"))
+    rc, out = run_cmd([nmcli, "device", "wifi", "connect", target], timeout=18.0)
     log("ensure_wifi: nmcli device wifi connect rc=%s out=%s" % (rc, out[:160]))
-    return rc == 0 and bool(detect_local_ip())
+    return rc == 0 and bool(resolve_network({"network_mode": "wifi"}).get("wifi_ip"))
 
 
 # --------------------------------------------------------------------------
 # portal HTTP helpers
 # --------------------------------------------------------------------------
-def http_get(url, timeout=HTTP_TIMEOUT, referer=None):
+def http_get_response(url, timeout=HTTP_TIMEOUT, referer=None, follow_redirects=True):
+    """HTTP GET with mandatory ProxyHandler({}); returns status/headers/location/body."""
     headers = {"User-Agent": UA, "Accept": "*/*"}
     if referer:
         headers["Referer"] = referer
     req = urllib.request.Request(url, headers=headers)
+    opener = _HTTP_OPENER if follow_redirects else _NO_REDIRECT_OPENER
     try:
-        with _HTTP_OPENER.open(req, timeout=timeout) as resp:
-            return resp.status, resp.read(200000).decode("utf-8", "replace")
+        with opener.open(req, timeout=timeout) as resp:
+            body = resp.read(200000).decode("utf-8", "replace")
+            hdrs = dict(resp.headers.items())
+            return {
+                "status": getattr(resp, "status", 200),
+                "headers": hdrs,
+                "location": hdrs.get("Location") or hdrs.get("location") or "",
+                "body": body,
+                "error": "",
+            }
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(200000).decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        hdrs = dict(exc.headers.items()) if exc.headers else {}
+        return {
+            "status": exc.code,
+            "headers": hdrs,
+            "location": hdrs.get("Location") or hdrs.get("location") or "",
+            "body": body,
+            "error": "",
+        }
     except Exception as exc:
-        return 0, repr(exc)
+        return {"status": 0, "headers": {}, "location": "", "body": "", "error": repr(exc)}
+
+
+def http_get(url, timeout=HTTP_TIMEOUT, referer=None):
+    res = http_get_response(url, timeout=timeout, referer=referer)
+    return res["status"], (res["body"] or res["error"])
 
 
 def check_online(timeout=HTTP_TIMEOUT):
-    status, body = http_get(BAIDU_URL, timeout=timeout)
-    return status == 200 and "baidu" in (body or "").lower()
+    res = http_get_response(BAIDU_URL, timeout=timeout)
+    return res["status"] == 200 and "baidu" in (res["body"] or "").lower()
 
 
 def redact_url(url):
@@ -433,12 +562,157 @@ def response_summary(text):
     return "body=%s" % (text or "")[:120].replace("\n", " ")
 
 
-def manual_page_url(ip):
+def _valid_ipv4(ip):
+    try:
+        parts = [int(x) for x in str(ip).strip().split(".")]
+    except Exception:
+        return False
+    return len(parts) == 4 and all(0 <= p <= 255 for p in parts) and ip != "0.0.0.0"
+
+
+def portal_reachable(timeout=2.5):
+    res = http_get_response(PORTAL_URL, timeout=timeout, follow_redirects=False)
+    return res["status"] > 0, res
+
+
+def extract_portal_context(location, body):
+    """Extract wlanacip / wlanacname / wlanuserip from Location or page body."""
+    result = {"ac_ip": "", "ac_name": "", "user_ip": "", "source": ""}
+    key_map = {"wlanacip": "ac_ip", "wlanacname": "ac_name", "wlanuserip": "user_ip"}
+    pair_re = re.compile(
+        r"(?i)[\"']?\b(wlanacip|wlanacname|wlanuserip)\b[\"']?\s*[:=]\s*[\"']?"
+        r"([^&\"'\s<>?#\\,;]+)"
+    )
+    input_tag_re = re.compile(
+        r"(?is)<input\b[^>]*\bname\s*=\s*[\"']?(wlanacip|wlanacname|wlanuserip)[\"']?"
+        r"[^>]*\bvalue\s*=\s*[\"']?([^\"'\s>]+)"
+    )
+    for source_name, raw_text in (("location", location or ""), ("body", body or "")):
+        if not raw_text:
+            continue
+        text = html.unescape(urllib.parse.unquote(str(raw_text)))
+        text = text.replace("&amp;", "&").replace("\\/", "/").replace("\\u0026", "&")
+        for key, value in pair_re.findall(text):
+            field = key_map[key.lower()]
+            if not result[field]:
+                result[field] = html.unescape(urllib.parse.unquote(value)).strip()
+        for key, value in input_tag_re.findall(text):
+            field = key_map[key.lower()]
+            if not result[field]:
+                result[field] = html.unescape(urllib.parse.unquote(value)).strip()
+        if any((result["ac_ip"], result["ac_name"], result["user_ip"])) and not result["source"]:
+            result["source"] = source_name
+    if result["ac_ip"] and not _valid_ipv4(result["ac_ip"]):
+        result["ac_ip"] = ""
+    if result["user_ip"] and not _valid_ipv4(result["user_ip"]):
+        result["user_ip"] = ""
+    if result["ac_name"]:
+        result["ac_name"] = re.split(r"[<>\"'\\\s]", result["ac_name"], maxsplit=1)[0][:128]
+    return result
+
+
+def probe_portal_context(timeout=3.0):
+    """No-redirect probe of generate_204 and the portal root page."""
+    out = {
+        "ac_ip": "", "ac_name": "", "user_ip": "", "source": "",
+        "probe_status": 0, "portal_status": 0, "probe_location": "",
+    }
+    probe = http_get_response(PROBE_204_URL, timeout=timeout, follow_redirects=False)
+    out["probe_status"] = probe["status"]
+    out["probe_location"] = probe["location"]
+    ctx1 = extract_portal_context(probe["location"], probe["body"])
+    for key in ("ac_ip", "ac_name", "user_ip", "source"):
+        if ctx1.get(key) and not out.get(key):
+            out[key] = ctx1[key]
+    portal = http_get_response(PORTAL_URL, timeout=timeout, follow_redirects=False)
+    out["portal_status"] = portal["status"]
+    ctx2 = extract_portal_context(portal["location"], portal["body"])
+    for key in ("ac_ip", "ac_name", "user_ip"):
+        if ctx2.get(key) and not out.get(key):
+            out[key] = ctx2[key]
+            if not out.get("source"):
+                out["source"] = "portal_" + (ctx2.get("source") or "body")
+    return out
+
+
+def build_ac_candidates(cfg, portal_ctx=None, wireless=False):
+    """manual override -> dynamic portal AC -> empty (wired direct) -> legacy Wi-Fi only."""
+    cfg = cfg or {}
+    portal_ctx = portal_ctx or {}
+    out = []
+    seen = set()
+
+    def add(ip, name, source):
+        ip = str(ip or "").strip()
+        name = str(name or "").strip()
+        if (ip, name) in seen:
+            return
+        seen.add((ip, name))
+        out.append((ip, name, source))
+
+    if cfg.get("ac_ip") or cfg.get("ac_name"):
+        add(cfg.get("ac_ip"), cfg.get("ac_name"), "manual")
+    if portal_ctx.get("ac_ip") or portal_ctx.get("ac_name"):
+        add(portal_ctx.get("ac_ip"), portal_ctx.get("ac_name"), "portal")
+    add("", "", "empty")
+    if wireless:
+        add(LEGACY_WIFI_AC_IP, LEGACY_WIFI_AC_NAME, "legacy_wifi")
+    return out
+
+
+def parse_chkstatus_body(text):
+    obj = parse_jsonp(text)
+    parsed = bool(obj)
+    account = str(obj.get("uid") or "").strip() if parsed else ""
+    ip = str(obj.get("v4ip") or obj.get("v46ip") or "").strip() if parsed else ""
+    if not _valid_ipv4(ip):
+        ip = ""
+    result = obj.get("result") if parsed else None
+    flow = obj.get("flow") if parsed else None
+    seconds = obj.get("time") if parsed else None
+    if flow == 4294967295:
+        flow = None
+    if seconds == 4294967295:
+        seconds = None
+    return {
+        "parsed": parsed,
+        "online": bool(parsed and result == 1 and (account or ip)),
+        "result": result,
+        "ip": ip,
+        "account": account,
+        "used_flow": flow,
+        "online_seconds": seconds,
+    }
+
+
+def query_chkstatus(timeout=4.0):
+    res = http_get_response(CHKSTATUS_URL % random.randint(1000, 9999), timeout=timeout, follow_redirects=False)
+    parsed = parse_chkstatus_body(res["body"])
+    parsed["http_status"] = res["status"]
+    parsed["error"] = res["error"]
+    return parsed
+
+
+def mask_account(account):
+    text = str(account or "")
+    if not text:
+        return ""
+    if "@" in text:
+        name, domain = text.split("@", 1)
+        return (name[:4] + "***@" + domain) if len(name) > 4 else ("***@" + domain)
+    return text[:4] + "***" if len(text) > 4 else "***"
+
+
+def manual_page_url(ip, ac_ip="", ac_name=""):
     return "http://%s/a79.htm?wlanuserip=%s&wlanacip=%s&wlanacname=%s" % (
-        PORTAL_HOST, ip or "0.0.0.0", WLAN_AC_IP, WLAN_AC_NAME)
+        PORTAL_HOST,
+        urllib.parse.quote(str(ip or ""), safe=""),
+        urllib.parse.quote(str(ac_ip or ""), safe=""),
+        urllib.parse.quote(str(ac_name or ""), safe=""),
+    )
 
 
-def build_logout_url(ip):
+def build_logout_url(ip, ac_ip="", ac_name=""):
     params = [
         ("callback", "dr%d" % random.randint(1001, 1999)),
         ("login_method", "1"),
@@ -450,8 +724,8 @@ def build_logout_url(ip):
         ("wlan_user_ipv6", ""),
         ("wlan_vlan_id", "1"),
         ("wlan_user_mac", "000000000000"),
-        ("wlan_ac_ip", ""),
-        ("wlan_ac_name", ""),
+        ("wlan_ac_ip", ac_ip or ""),
+        ("wlan_ac_name", ac_name or ""),
         ("jsVersion", "4.2.2"),
         ("v", str(random.randint(500, 9999))),
         ("lang", "zh"),
@@ -459,7 +733,7 @@ def build_logout_url(ip):
     return LOGOUT_ENDPOINT + "?" + urllib.parse.urlencode(params)
 
 
-def build_login_url(cfg, ip):
+def build_login_url(cfg, ip, ac_ip="", ac_name=""):
     account = str(cfg.get("account") or "").strip()
     password = str(cfg.get("password") or "")
     if not account or not password:
@@ -474,8 +748,8 @@ def build_login_url(cfg, ip):
         ("wlan_user_ipv6", ""),
         ("wlan_user_mac", "000000000000"),
         ("wlan_vlan_id", "0"),
-        ("wlan_ac_ip", WLAN_AC_IP),
-        ("wlan_ac_name", WLAN_AC_NAME),
+        ("wlan_ac_ip", ac_ip or ""),
+        ("wlan_ac_name", ac_name or ""),
         ("mac_type", "0"),
         ("UA", LOGIN_UA),
         ("jsVersion", "4.2.2"),
@@ -487,56 +761,144 @@ def build_login_url(cfg, ip):
     return LOGIN_ENDPOINT + "?" + urllib.parse.urlencode(params, safe="")
 
 
-def portal_logout(ip):
-    url = build_logout_url(ip)
-    log("logout request: ip=%s" % ip)
+def portal_logout(ip, ac_ip="", ac_name=""):
+    url = build_logout_url(ip, ac_ip, ac_name)
+    log("logout request: ip=%s ac_ip=%s" % (ip, ac_ip or "(empty)"))
     status, body = http_get(url, timeout=8.0, referer=PORTAL_URL)
     ok = status == 200 and parse_jsonp(body).get("result") == 1
     log("logout response: http=%s %s" % (status, response_summary(body)))
     return ok
 
 
-def portal_login(cfg, ip):
+def portal_login(cfg, ip, ac_ip="", ac_name=""):
     try:
-        url = build_login_url(cfg, ip)
+        url = build_login_url(cfg, ip, ac_ip, ac_name)
     except ValueError as exc:
         log("login skipped: %s" % exc)
-        return False
+        return 0, "", {}
     log("login request: %s" % redact_url(url))
-    status, body = http_get(url, timeout=10.0, referer=manual_page_url(ip))
+    status, body = http_get(url, timeout=10.0, referer=manual_page_url(ip, ac_ip, ac_name))
+    obj = parse_jsonp(body)
     log("login response: http=%s %s" % (status, response_summary(body)))
-    return status == 200
+    return status, body, obj
+
+
+def prepare_network(cfg):
+    """auto (wired first) / wired / wifi; never forces Wi-Fi in wired mode and
+    skips nmcli when wired is usable, target Wi-Fi is attached, or portal is
+    already reachable."""
+    ctx = resolve_network(cfg)
+    mode = ctx.get("mode")
+    if mode == "wired":
+        log("prepare_network: mode=wired link=%s ip=%s; WLAN connect skipped" % (
+            ctx.get("link"), ctx.get("ip") or "-"))
+        return ctx
+    if ctx.get("wired_ip"):
+        log("prepare_network: wired Ethernet IP=%s available; skipping WLAN connect" % ctx["wired_ip"])
+        return ctx
+    target = normalize_ssid(cfg.get("ssid"))
+    if ctx.get("wifi_ip"):
+        cur = current_wifi_ssid()
+        if (not cur or cur.lower() == target.lower()) and cur:
+            log("prepare_network: Wi-Fi already connected SSID=%s; skipping WLAN connect" % cur)
+            return ctx
+    reachable, res = portal_reachable()
+    if reachable and ctx.get("wifi_ip"):
+        log("prepare_network: portal HTTP %s reachable; skipping WLAN connect" % res.get("status"))
+        return ctx
+    ok = ensure_wifi_connected(target)
+    ctx = resolve_network(cfg)
+    log("prepare_network: WLAN ensure ok=%s link=%s ip=%s" % (ok, ctx.get("link"), ctx.get("ip") or "-"))
+    return ctx
+
+
+_CONFLICT_RE = re.compile(
+    r"(已在线|已经在线|在线中|会话冲突|重复登录|账号已.*登录|终端.*在线|max.*online|already online|session conflict|multiple.*login|account.*online)",
+    re.I,
+)
 
 
 def recover_once(cfg, log_prefix="recover"):
-    """Real logout -> real login (with AC params + selected ISP) -> verify baidu."""
-    ip = detect_local_ip()
+    """chkstatus -> conditional logout only for fake-online -> dynamic AC login -> baidu."""
+    begin = time.time()
+    ctx = prepare_network(cfg)
+    portal_ctx = {}
+    ip = ctx.get("ip") or ""
     if not ip:
-        log("%s: no usable local IP; trying NetworkManager Wi-Fi reconnect" % log_prefix)
-        ensure_wifi_connected()
-        ip = detect_local_ip()
+        portal_ctx = probe_portal_context()
+        ip = portal_ctx.get("user_ip") or ""
     if not ip:
-        log("%s: aborted, still no usable local IP" % log_prefix)
+        log("%s: aborted, no usable local IP or portal wlanuserip" % log_prefix)
         return False
+    wireless = ctx.get("link") == "wifi"
+    log("%s: mode=%s link=%s ip=%s isp=%s suffix=%r" % (
+        log_prefix, ctx.get("mode"), ctx.get("link"), ip,
+        normalize_isp(cfg.get("isp")), isp_suffix(cfg.get("isp"))))
 
-    log("%s: local_ip=%s isp=%s suffix=%r" % (
-        log_prefix, ip, normalize_isp(cfg.get("isp")), isp_suffix(cfg.get("isp"))))
-    try:
-        portal_logout(ip)
-    except Exception as exc:
-        log("%s: logout exception %r" % (log_prefix, exc))
-    time.sleep(0.4)
-    try:
-        portal_login(cfg, ip)
-    except Exception as exc:
-        log("%s: login exception %r" % (log_prefix, exc))
+    chk = query_chkstatus()
+    if chk.get("parsed"):
+        log("%s: chkstatus online=%s ip=%s account=%s flow=%s time=%s" % (
+            log_prefix, chk.get("online"), chk.get("ip") or "-",
+            mask_account(chk.get("account")) or "-", chk.get("used_flow"), chk.get("online_seconds")))
+    else:
+        log("%s: chkstatus unavailable http=%s" % (log_prefix, chk.get("http_status")))
 
-    deadline = time.time() + LOGIN_VERIFY_TIMEOUT
-    while time.time() < deadline:
-        if check_online(timeout=4.0):
-            log("%s: SUCCESS - baidu is reachable" % log_prefix)
-            return True
-        time.sleep(1.2)
+    if not portal_ctx:
+        portal_ctx = probe_portal_context()
+    log("%s: portal probe http204=%s portal=%s ac_ip=%s ac_name=%s user_ip=%s source=%s" % (
+        log_prefix, portal_ctx.get("probe_status"), portal_ctx.get("portal_status"),
+        portal_ctx.get("ac_ip") or "(none)", portal_ctx.get("ac_name") or "(none)",
+        portal_ctx.get("user_ip") or "(none)", portal_ctx.get("source") or "-"))
+
+    fake_online = bool(chk.get("parsed") and chk.get("online"))
+    logged_out = False
+    if fake_online:
+        log("%s: portal reports ONLINE but baidu unreachable -> fake session, logout first" % log_prefix)
+        try:
+            portal_logout(ip, portal_ctx.get("ac_ip") or "", portal_ctx.get("ac_name") or "")
+            logged_out = True
+        except Exception as exc:
+            log("%s: logout exception %r" % (log_prefix, exc))
+        time.sleep(0.4)
+        portal_ctx = probe_portal_context()
+    else:
+        log("%s: portal reports OFFLINE/unknown -> direct login without logout" % log_prefix)
+
+    candidates = build_ac_candidates(cfg, portal_ctx, wireless)
+    log("%s: AC candidates (%s): %s" % (
+        log_prefix, "wireless" if wireless else "wired/non-wireless",
+        ", ".join("#%d[%s ac_ip=%s ac_name=%s]" % (
+            i + 1, src, aip or "(empty)", aname or "(empty)")
+            for i, (aip, aname, src) in enumerate(candidates))))
+
+    deadline = begin + LOGIN_VERIFY_TIMEOUT
+    for ac_ip, ac_name, source in candidates:
+        if time.time() >= deadline:
+            break
+        log("%s: trying AC candidate source=%s ac_ip=%s ac_name=%s" % (
+            log_prefix, source, ac_ip or "(empty)", ac_name or "(empty)"))
+        status, body, obj = portal_login(cfg, ip, ac_ip, ac_name)
+        conflict = bool(_CONFLICT_RE.search(str(obj.get("msg", "")) + " " + str(body)[:400]))
+        if conflict and not logged_out:
+            log("%s: session conflict detected -> logout once then retry same candidate" % log_prefix)
+            try:
+                portal_logout(ip, ac_ip, ac_name)
+                logged_out = True
+            except Exception as exc:
+                log("%s: logout exception %r" % (log_prefix, exc))
+            time.sleep(0.4)
+            status, body, obj = portal_login(cfg, ip, ac_ip, ac_name)
+        wait = 3.5 if obj.get("result") == 1 else 1.2
+        verify_until = min(deadline, time.time() + wait)
+        while time.time() < verify_until:
+            if check_online(timeout=4.0):
+                log("%s: SUCCESS - baidu reachable (source=%s ac_ip=%s)" % (
+                    log_prefix, source, ac_ip or "(empty)"))
+                return True
+            time.sleep(0.6)
+    if check_online(timeout=4.0):
+        log("%s: SUCCESS - baidu reachable" % log_prefix)
+        return True
     log("%s: FAILED - baidu still unreachable after %.0fs" % (log_prefix, LOGIN_VERIFY_TIMEOUT))
     return False
 
@@ -596,6 +958,9 @@ def run_daemon():
         "started_text": now_iso(started),
         "isp": DEFAULT_ISP,
         "isp_label": isp_label(DEFAULT_ISP),
+        "network_mode": DEFAULT_NETWORK_MODE,
+        "network_mode_label": NETWORK_MODE_LABEL[DEFAULT_NETWORK_MODE],
+        "link": "none",
         "account_configured": False,
     }
     write_status(runtime)
@@ -610,6 +975,8 @@ def run_daemon():
         cfg = load_config()
         runtime["isp"] = cfg["isp"]
         runtime["isp_label"] = isp_label(cfg["isp"])
+        runtime["network_mode"] = cfg["network_mode"]
+        runtime["network_mode_label"] = NETWORK_MODE_LABEL[cfg["network_mode"]]
         runtime["account_configured"] = config_configured(cfg)
         if not config_configured(cfg):
             if last_logged_state != "unconfigured":
@@ -620,7 +987,7 @@ def run_daemon():
                 state="unconfigured",
                 label="未配置账号",
                 online=False,
-                local_ip=detect_local_ip(),
+                local_ip=resolve_network(cfg).get("ip") or "",
                 last_check=time.time(),
                 last_check_text=now_iso(),
                 last_error="请先运行 cqjtu-net-watchdog setup 配置账号密码",
@@ -628,13 +995,12 @@ def run_daemon():
             time.sleep(2.0)
             continue
 
-        ip = detect_local_ip()
+        ctx = resolve_network(cfg)
+        ip = ctx.get("ip") or ""
         online = check_online(timeout=HTTP_TIMEOUT)
         checked_at = time.time()
-        if not online and not ip:
-            ensure_wifi_connected()
-            ip = detect_local_ip()
         runtime["local_ip"] = ip
+        runtime["link"] = ctx.get("link") or "none"
         runtime["last_check"] = checked_at
         runtime["last_check_text"] = now_iso(checked_at)
 
@@ -805,7 +1171,10 @@ def cmd_status(_args=None):
             print("  更新时间   %s（已 %d 秒未更新，程序可能卡住）" % (
                 st.get("updated_text", "--"), int(stale)))
         ip = st.get("local_ip") or "--"
-        print("  本机 Wi-Fi IP  %s" % ip)
+        print("  本机 IP    %s" % ip)
+        print("  网络模式   %s（当前链路：%s）" % (
+            NETWORK_MODE_LABEL.get(cfg["network_mode"], cfg["network_mode"]),
+            st.get("link") or "--"))
         print("  运营商     %s（%s）" % (isp_label(cfg["isp"]), isp_suffix(cfg["isp"]) or "无后缀"))
         print("  最近检测   %s" % st.get("last_check_text", "--"))
         print("  最近在线   %s" % st.get("last_success_text", "--"))
@@ -818,6 +1187,7 @@ def cmd_status(_args=None):
             print("  提示       %s" % st.get("last_error"))
     else:
         if configured:
+            print("  网络模式   %s" % NETWORK_MODE_LABEL.get(cfg["network_mode"], cfg["network_mode"]))
             print("  运营商     %s（%s）" % (isp_label(cfg["isp"]), isp_suffix(cfg["isp"]) or "无后缀"))
             print("  启动方式   cqjtu-net-watchdog start   或   cqjtu-net-watchdog install")
         else:
@@ -865,6 +1235,21 @@ def _pick_isp_interactive(current):
     return normalize_isp(raw)
 
 
+def _pick_network_mode_interactive(current):
+    print("请选择网络模式：")
+    codes = list(NETWORK_MODES)
+    default_idx = codes.index(normalize_network_mode(current)) + 1
+    for i, code in enumerate(codes, 1):
+        mark = "*" if code == normalize_network_mode(current) else " "
+        print("  %s %d. %s" % (mark, i, NETWORK_MODE_LABEL[code]))
+    raw = input("输入序号 [直接回车=%d]：" % default_idx).strip()
+    if not raw:
+        return normalize_network_mode(current)
+    if raw.isdigit() and 1 <= int(raw) <= len(codes):
+        return codes[int(raw) - 1]
+    return normalize_network_mode(raw)
+
+
 def cmd_setup(_args):
     old = load_config()
     print("配置 %s（仅保存在本机 %s，权限 600）" % (APP_NAME, CONFIG_FILE))
@@ -878,12 +1263,23 @@ def cmd_setup(_args):
     else:
         pwd = getpass.getpass("上网密码：")
     isp = _pick_isp_interactive(old["isp"])
+    network_mode = _pick_network_mode_interactive(old["network_mode"])
+    ssid = old["ssid"]
+    if network_mode in ("auto", "wifi"):
+        raw = input("Wi-Fi 名称 SSID [直接回车=%s]：" % old["ssid"]).strip()
+        ssid = normalize_ssid(raw or old["ssid"])
+    print("以下为可选项，直接回车保持当前值（默认均为空，自动从门户动态提取）：")
+    raw = input("手动覆盖 wlan_ac_ip%s：" % ((" [%s]" % old["ac_ip"]) if old["ac_ip"] else "")).strip()
+    ac_ip = raw if raw else old["ac_ip"]
+    raw = input("手动覆盖 wlan_ac_name%s：" % ((" [%s]" % old["ac_name"]) if old["ac_name"] else "")).strip()
+    ac_name = raw if raw else old["ac_name"]
     try:
-        save_config(acc, pwd, isp)
+        save_config(acc, pwd, isp, network_mode, ssid, ac_ip, ac_name)
     except ValueError as exc:
         print("保存失败：%s" % exc)
         return 1
-    print("已保存：账号 %s，运营商 %s。" % (acc, isp_label(isp)))
+    print("已保存：账号 %s，运营商 %s，网络模式 %s，SSID %s。" % (
+        acc, isp_label(isp), NETWORK_MODE_LABEL.get(network_mode, network_mode), ssid))
     if shutil.which("systemctl") and UNIT_FILE.exists():
         rc, _out = run_cmd(["systemctl", "--user", "restart", UNIT_NAME], timeout=8.0)
         print("已重启 systemd 服务（rc=%s）。" % rc)
@@ -1024,7 +1420,7 @@ def cmd_once(_args):
     if check_online(timeout=5.0):
         print("在线：https://www.baidu.com 可达。")
         return 0
-    print("检测到离线，开始执行 注销 -> 登录 -> 验证百度 ...")
+    print("检测到离线，开始检查门户状态并按需注销/登录 ...")
     ok = recover_once(cfg, "once")
     print("结果：%s" % ("已恢复，百度可达。" if ok else "恢复失败，请查看日志或稍后重试。"))
     return 0 if ok else 1
@@ -1035,18 +1431,21 @@ def cmd_reconnect(_args):
     if not config_configured(cfg):
         print("尚未配置账号，请先运行：cqjtu-net-watchdog setup")
         return 1
-    print("手动重连：注销 -> 登录 -> 验证百度 ...")
+    print("手动重连：检查门户状态 -> 必要时注销 -> 动态 AC 登录 -> 验证百度 ...")
     ok = recover_once(cfg, "manual")
     print("结果：%s" % ("已恢复，百度可达。" if ok else "恢复失败；请查看 cqjtu-net-watchdog logs。"))
     return 0 if ok else 1
 
 
 def cmd_logout(_args):
-    ip = detect_local_ip()
+    cfg = load_config()
+    ctx = resolve_network(cfg)
+    portal_ctx = probe_portal_context()
+    ip = ctx.get("ip") or portal_ctx.get("user_ip") or ""
     if not ip:
-        print("找不到可用的本机 Wi-Fi IP。")
+        print("找不到可用的本机 IP 或门户 wlanuserip。")
         return 1
-    ok = portal_logout(ip)
+    ok = portal_logout(ip, portal_ctx.get("ac_ip") or "", portal_ctx.get("ac_name") or "")
     print("注销%s（ip=%s）" % ("成功" if ok else "未确认成功", ip))
     return 0 if ok else 1
 
@@ -1056,15 +1455,26 @@ def cmd_login(_args):
     if not config_configured(cfg):
         print("尚未配置账号，请先运行：cqjtu-net-watchdog setup")
         return 1
-    ip = detect_local_ip()
+    ctx = prepare_network(cfg)
+    portal_ctx = probe_portal_context()
+    ip = ctx.get("ip") or portal_ctx.get("user_ip") or ""
     if not ip:
-        print("找不到可用的本机 Wi-Fi IP。")
+        print("找不到可用的本机 IP 或门户 wlanuserip。")
         return 1
-    portal_login(cfg, ip)
-    time.sleep(0.8)
-    ok = check_online(timeout=5.0)
-    print("登录请求已发送；百度检测：%s" % ("在线" if ok else "仍不可达"))
-    return 0 if ok else 1
+    wireless = ctx.get("link") == "wifi"
+    candidates = build_ac_candidates(cfg, portal_ctx, wireless)
+    for ac_ip, ac_name, source in candidates:
+        print("尝试 AC 候选：%s（ip=%s，ac_ip=%s）" % (
+            source, ip, ac_ip or "(空)"))
+        portal_login(cfg, ip, ac_ip, ac_name)
+        deadline = time.time() + 3.5
+        while time.time() < deadline:
+            if check_online(timeout=4.0):
+                print("登录成功：百度可达。")
+                return 0
+            time.sleep(0.6)
+    print("所有 AC 候选均未通过百度验证。")
+    return 1
 
 
 def build_parser():
@@ -1077,7 +1487,7 @@ def build_parser():
 
     sub.add_parser("status", help="查看运行与网络状态（默认命令）")
     sub.add_parser("watch", help="终端实时状态面板")
-    sub.add_parser("setup", help="交互设置账号、密码、运营商")
+    sub.add_parser("setup", help="交互设置账号、密码、运营商、网络模式")
     sub.add_parser("install", help="安装为 systemd 用户服务并启动")
     un = sub.add_parser("uninstall", help="卸载服务和命令")
     un.add_argument("--purge", action="store_true", help="同时删除本地账号配置")
@@ -1088,7 +1498,7 @@ def build_parser():
     lg.add_argument("-f", "--follow", action="store_true", help="持续跟踪日志")
     sub.add_parser("run", help="前台运行看门狗（systemd 使用）")
     sub.add_parser("once", help="检测一次，离线则自动恢复")
-    sub.add_parser("reconnect", help="立即执行一次注销 -> 登录 -> 验证百度")
+    sub.add_parser("reconnect", help="立即执行一次条件注销 -> 动态 AC 登录 -> 验证百度")
     sub.add_parser("logout", help="仅执行门户注销")
     sub.add_parser("login", help="仅执行门户登录并验证百度")
     return p

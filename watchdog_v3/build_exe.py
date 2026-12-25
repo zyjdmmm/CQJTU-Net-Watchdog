@@ -39,6 +39,8 @@ cmd = [
     "--hidden-import",
     "config_store",
     "--hidden-import",
+    "network_utils",
+    "--hidden-import",
     "modern_ui",
     "--hidden-import",
     "startup_manager",

@@ -2,18 +2,20 @@
 # -*- coding: utf-8 -*-
 """Campus network watchdog v3 for CQJTU Dr.COM portal (WS-20260426DSJW).
 
-Strategy (per user's design):
-  1. Only real internet reachability (https://www.baidu.com) counts as ONLINE.
-     Portal pages / JSONP result=1 are NOT trusted.
+Strategy:
+  1. Only real internet reachability (https://www.baidu.com, via ProxyHandler({}))
+     counts as ONLINE. Portal pages / JSONP result=1 are NOT trusted.
   2. When offline:
-       a) ensure Wi-Fi (WLAN) is associated to cqjtu-wlan;
-       b) primary recovery = browser-UI login (portal_login_ui.py): real Edge
-          page + real mouse click on the login button, which uses the correct
-          portal endpoint (port 801 /eportal/portal/login).
-       c) if still offline after 60s (primary failed) -> RESCUE: browser-UI
-          logout (portal_logout_ui.py, click logout + confirm) then browser-UI
-          login again. This self-heals a "fake online" / half-authenticated
-          state where portal shows online but baidu is unreachable.
+       a) resolve physical adapters by network_mode (auto=wired first / wired /
+          wifi); never force Wi-Fi when wired Ethernet is usable; check Wi-Fi
+          Software/Hardware radio before netsh wlan connect;
+       b) query /drcom/chkstatus for real portal state, IP, account, flow, time;
+       c) only if portal says online while baidu is unreachable (fake/stale
+          session), run browser-UI logout first; otherwise login directly;
+       d) primary recovery = browser-UI login (portal_login_ui.py): real Edge
+          page + real mouse click, dynamically extracted AC candidates;
+       e) if direct login fails and portal then says online (fake session),
+          run browser-UI logout then browser-UI login once.
 
 Usage:
     pythonw.exe watchdog.py            # run forever (daemon loop)
@@ -29,8 +31,6 @@ import datetime
 import importlib
 import io
 import os
-import re
-import socket
 import subprocess
 import sys
 import threading
@@ -38,13 +38,9 @@ import time
 
 # ------------------------- configuration -------------------------
 PORTAL_HOST = "172.19.7.17"
-WLAN_INTERFACE = "WLAN"
-WLAN_SSID = "cqjtu-wlan"
-WLAN_PROFILE = "cqjtu-wlan"
-WLAN_CONNECT_TIMEOUT = 25
 
 CHECK_INTERVAL = 10          # seconds between checks while online
-OFFLINE_RESCUE_DELAY = 60    # seconds offline before rescue logout->login
+OFFLINE_RESCUE_DELAY = 60    # seconds offline before rescue
 LOGIN_RETRY_GAP = 60         # seconds between recovery attempts
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -69,6 +65,7 @@ if not getattr(sys, "frozen", False):
 
 from portal_ui import check_online, ensure_edge  # noqa: E402
 import config_store  # noqa: E402
+import network_utils as net  # noqa: E402
 
 
 def script_gate_remaining():
@@ -151,7 +148,7 @@ def error(msg):
     LOG.log("ERROR", msg)
 
 
-# ------------------------- WLAN helpers -------------------------
+# ------------------------- network helpers -------------------------
 def _decode(data):
     for enc in ("mbcs", "utf-8", "gbk"):
         try:
@@ -161,94 +158,43 @@ def _decode(data):
     return data.decode("utf-8", "replace")
 
 
-def _run(cmd, timeout=10):
-    try:
-        p = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=timeout,
-            creationflags=NO_WINDOW,
-        )
-        return p.returncode, _decode(p.stdout or b"")
-    except Exception as exc:
-        return -1, repr(exc)
+def prepare_network(settings=None):
+    if settings is None:
+        settings = config_store.load_settings()
+    return net.prepare_network(settings, logger_info=info, logger_warn=warn)
 
 
-def wlan_state():
-    rc, out = _run(["netsh", "wlan", "show", "interfaces"], timeout=8)
-    if rc != 0:
+def wlan_state(settings=None):
+    """Return (connected_to_target, current_ssid); bilingual parser in network_utils."""
+    if settings is None:
+        settings = config_store.load_settings()
+    ssid = config_store.normalize_ssid(settings.get("ssid"))
+    st = net.query_wlan_interfaces()
+    iface = net.select_wlan_interface(st.get("interfaces") or [], ssid)
+    if not iface:
         return False, ""
-    m = re.search(r"(?m)^\s*(?:State|\u72b6\u6001)\s*:\s*(.+?)\s*$", out)
-    state = m.group(1).strip().lower() if m else ""
-    m2 = re.search(r"(?m)^\s*SSID\s*:\s*(.+?)\s*$", out)
-    ssid = m2.group(1).strip() if m2 else ""
-    connected = state in ("connected", "\u5df2\u8fde\u63a5")
-    return connected, ssid
+    connected = bool(iface.get("connected") and iface.get("ssid", "").lower() == ssid.lower())
+    return connected, iface.get("ssid", "")
 
 
-def get_wlan_ip():
-    ps = (
-        "(Get-NetIPAddress -InterfaceAlias '%s' -AddressFamily IPv4 -ErrorAction SilentlyContinue "
-        "| Where-Object {$_.IPAddress -notlike '169.254.*'} | Select-Object -First 1).IPAddress"
-        % WLAN_INTERFACE
-    )
-    rc, out = _run(["powershell", "-NoProfile", "-Command", ps], timeout=12)
-    if rc == 0:
-        for line in out.splitlines():
-            ip = line.strip()
-            if (
-                re.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip)
-                and not ip.startswith("169.254.")
-                and ip != "127.0.0.1"
-            ):
-                return ip
-    return ""
+def ensure_wlan(settings=None):
+    """Backward-compatible wrapper; radio Off is skipped without netsh connect/wait."""
+    if settings is None:
+        settings = config_store.load_settings()
+    return net.ensure_wlan_connected(settings, logger_info=info, logger_warn=warn)
 
 
-def ensure_wlan():
-    """Associate to campus Wi-Fi if it was dropped; returns (ok, detail)."""
-    connected, ssid = wlan_state()
-    if connected and ssid.lower() == WLAN_SSID.lower():
-        ip = get_wlan_ip()
-        if ip:
-            return True, "connected ssid=%s ip=%s" % (ssid, ip)
-    if connected:
-        info("wlan connected to wrong ssid=%r; disconnecting" % ssid)
-        _run(["netsh", "wlan", "disconnect", "interface=%s" % WLAN_INTERFACE], timeout=8)
-    info(
-        "wlan not ready (connected=%s ssid=%r); connecting profile '%s'"
-        % (connected, ssid, WLAN_PROFILE)
-    )
-    rc, out = _run(
-        [
-            "netsh",
-            "wlan",
-            "connect",
-            "name=%s" % WLAN_PROFILE,
-            "ssid=%s" % WLAN_SSID,
-            "interface=%s" % WLAN_INTERFACE,
-        ],
-        timeout=15,
-    )
-    if rc != 0:
-        warn("netsh wlan connect failed rc=%s: %s" % (rc, out.strip()[:200]))
-    deadline = time.time() + WLAN_CONNECT_TIMEOUT
-    while time.time() < deadline:
-        time.sleep(1.0)
-        connected, ssid = wlan_state()
-        if connected and ssid.lower() == WLAN_SSID.lower():
-            ip = get_wlan_ip()
-            if ip:
-                info("wlan connected: ssid=%s ip=%s" % (ssid, ip))
-                return True, "connected ssid=%s ip=%s" % (ssid, ip)
-    connected, ssid = wlan_state()
-    return False, "timeout waiting for wlan (connected=%s ssid=%r)" % (connected, ssid)
+def _is_wlan_ready(settings=None):
+    connected, _ssid = wlan_state(settings)
+    return connected
 
 
-def _is_wlan_ready():
-    connected, ssid = wlan_state()
-    return bool(connected and ssid.lower() == WLAN_SSID.lower())
+def get_local_ip(settings=None):
+    if os.name != "nt":
+        return ""
+    if settings is None:
+        settings = config_store.load_settings()
+    return net.resolve_network(settings).get("ip") or ""
 
 
 # ------------------------- UI script runner -------------------------
@@ -338,45 +284,120 @@ def acquire_single_instance():
 
 
 # ------------------------- recovery logic -------------------------
-def primary_ui_login(elapsed):
-    """Browser-UI login attempt; returns True only if baidu is really reachable."""
-    info("offline %ds: PRIMARY browser-UI login attempt" % int(elapsed))
-    ok = run_ui_script("portal_login_ui.py", timeout=140)
-    if ok:
-        info("browser-UI login reported success")
-    elif check_online(timeout=5.0):
-        info("browser-UI login failed but baidu is reachable")
+def query_portal_status():
+    """GET /drcom/chkstatus via ProxyHandler({}) and log real portal state."""
+    portal = net.query_chkstatus(timeout=4.0)
+    if portal.get("parsed"):
+        info(
+            "chkstatus: online=%s ip=%s account=%s used_flow=%s (%s) online_seconds=%s (%s)"
+            % (
+                portal.get("online"),
+                portal.get("ip") or "-",
+                net.mask_account(portal.get("account")) or "-",
+                portal.get("used_flow") if portal.get("used_flow") is not None else "-",
+                net.format_bytes(portal.get("used_flow"))
+                if portal.get("used_flow") is not None
+                else "-",
+                portal.get("online_seconds")
+                if portal.get("online_seconds") is not None
+                else "-",
+                net.format_duration(portal.get("online_seconds"))
+                if portal.get("online_seconds") is not None
+                else "-",
+            )
+        )
     else:
-        warn("browser-UI login did not restore internet")
+        warn(
+            "chkstatus unavailable: http=%s error=%s"
+            % (portal.get("http_status"), _decode(str(portal.get("error") or "-"))[:120])
+        )
+    return portal
+
+
+def primary_ui_login(elapsed):
+    """Direct browser-UI login attempt (no logout); true only if baidu really reachable."""
+    info("offline %ds: direct browser-UI login attempt" % int(elapsed))
+    run_ui_script("portal_login_ui.py", timeout=180)
     return check_online(timeout=5.0)
 
 
-def rescue_logout_then_login(elapsed):
-    """Every recovery attempt: browser-UI logout (handles fake-online pages),
-    then browser-UI login. Same order as the user's manual reconnect."""
+def recover_browser(elapsed):
+    """Conditional logout/relogin strategy shared by manual and automatic recovery.
+
+    1. Resolve physical network (wired first in auto; never force Wi-Fi; skip
+       netsh wlan connect when radio is Software/Hardware Off).
+    2. Query /drcom/chkstatus.
+    3. Only fake-online (portal online, baidu unreachable) triggers browser
+       logout first; otherwise try direct browser login.
+    4. If direct login leaves portal online while baidu still fails, logout
+       once and login again (session-conflict recovery).
+    """
     with _recovery_lock:
-        set_status("recovering: logout -> login")
+        settings = config_store.load_settings()
+        if not config_store.is_configured(settings):
+            set_status("unconfigured")
+            warn("browser recovery skipped: account/password not configured")
+            return False
+        set_status("recovering: checking network")
         info(
-            "offline %ds: browser-UI recovery: logout -> login"
-            % int(elapsed)
+            "offline %ds: browser-UI recovery start (mode=%s ssid=%s isp=%s)"
+            % (int(elapsed), settings.get("network_mode"), settings.get("ssid"), settings.get("isp"))
         )
-        run_ui_script("portal_logout_ui.py", timeout=60)
-        time.sleep(2)
-        info("recovery step 2: browser-UI login")
-        run_ui_script("portal_login_ui.py", timeout=140)
+        ctx = prepare_network(settings)
+        info(
+            "network resolved: mode=%s link=%s ip=%s adapter=%s"
+            % (ctx.get("mode"), ctx.get("link"), ctx.get("ip") or "-", ctx.get("adapter") or "-")
+        )
+        if check_online(timeout=5.0):
+            set_status("online")
+            info("already online after network preparation: baidu reachable")
+            return True
+
+        portal = query_portal_status()
+        fake_online = bool(portal.get("parsed") and portal.get("online"))
+        ok_ui = False
+        if fake_online:
+            set_status("recovering: logout -> login")
+            info("portal reports ONLINE but baidu unreachable -> browser logout first, then login")
+            run_ui_script("portal_logout_ui.py", timeout=60)
+            time.sleep(1.5)
+            ok_ui = run_ui_script("portal_login_ui.py", timeout=180)
+        else:
+            set_status("recovering: direct login")
+            info("portal reports OFFLINE/unknown -> direct browser login without logout")
+            ok_ui = run_ui_script("portal_login_ui.py", timeout=180)
+            ok = check_online(timeout=5.0)
+            if not ok:
+                portal2 = query_portal_status()
+                if portal2.get("parsed") and portal2.get("online"):
+                    info("direct login left portal ONLINE while baidu unreachable -> logout once, then login again")
+                    run_ui_script("portal_logout_ui.py", timeout=60)
+                    time.sleep(1.5)
+                    ok_ui = run_ui_script("portal_login_ui.py", timeout=180)
+
         ok = check_online(timeout=5.0)
         set_status("online" if ok else "offline (recovery failed)")
+        info(
+            "browser-UI recovery result: baidu_reachable=%s ui_exit_ok=%s"
+            % (ok, bool(ok_ui))
+        )
         return ok
 
 
+def rescue_logout_then_login(elapsed):
+    """Backward-compatible alias for the conditional recovery strategy."""
+    return recover_browser(elapsed)
+
+
 def manual_recovery():
-    """Triggered from the tray menu: run one logout -> login recovery."""
+    """Triggered from the tray menu: run one conditional browser recovery."""
     info("manual recovery requested from tray icon")
-    if not config_store.is_configured():
+    settings = config_store.load_settings()
+    if not config_store.is_configured(settings):
         set_status("unconfigured")
         warn("manual recovery skipped: account/password not configured")
         return False
-    ok = rescue_logout_then_login(0)
+    ok = recover_browser(0)
     if ok:
         info("manual recovery succeeded: baidu reachable")
     else:
@@ -386,22 +407,20 @@ def manual_recovery():
 
 def run_once():
     info("single check mode (v3)")
-    if not config_store.is_configured():
+    settings = config_store.load_settings()
+    if not config_store.is_configured(settings):
         error("account/password not configured; set them from the tray menu first")
         return 1
-    wlan_ok = _is_wlan_ready()
-    online = check_online(timeout=5.0) if wlan_ok else False
-    info("check: wlan_ok=%s online=%s" % (wlan_ok, online))
+    ctx = net.resolve_network(settings)
+    online = check_online(timeout=5.0)  # never gated by WLAN state
+    info(
+        "check: mode=%s link=%s ip=%s online=%s"
+        % (ctx.get("mode"), ctx.get("link"), ctx.get("ip") or "-", online)
+    )
     if online:
         return 0
-    if not wlan_ok:
-        ok_w, detail = ensure_wlan()
-        info("ensure_wlan -> ok=%s detail=%s" % (ok_w, detail))
-        if check_online(timeout=5.0):
-            info("network RECOVERED after WLAN reconnect")
-            return 0
-    if rescue_logout_then_login(0):
-        info("network RECOVERED by browser-UI logout->login")
+    if recover_browser(0):
+        info("network RECOVERED by browser-UI recovery")
         return 0
     error("single check mode: recovery failed")
     return 1
@@ -458,15 +477,22 @@ def run_daemon(stop_event=None, mutex_handle=None):
                     break
                 continue
             now = time.time()
-            wlan_ok = _is_wlan_ready()
-            online = check_online(timeout=5.0) if wlan_ok else False
+            settings = config_store.load_settings()
+            ctx = net.resolve_network(settings)
+            mode = ctx.get("mode")
+            link = ctx.get("link")
+            ip = ctx.get("ip") or "-"
+            online = check_online(timeout=5.0)  # never gated by WLAN state
 
             if online:
                 if last_state is not True:
                     if offline_since:
-                        info("network ONLINE after %.0fs offline" % (now - offline_since))
+                        info(
+                            "network ONLINE after %.0fs offline (mode=%s link=%s ip=%s)"
+                            % (now - offline_since, mode, link, ip)
+                        )
                     else:
-                        info("network ONLINE")
+                        info("network ONLINE (mode=%s link=%s ip=%s)" % (mode, link, ip))
                 last_state = True
                 offline_since = None
                 last_login_try = 0.0
@@ -474,33 +500,19 @@ def run_daemon(stop_event=None, mutex_handle=None):
                 gate_standby_logged = False
                 set_status("online")
                 if now - last_heartbeat >= 300:
-                    info("heartbeat: ONLINE wlan_ok=%s" % wlan_ok)
+                    info("heartbeat: ONLINE mode=%s link=%s ip=%s" % (mode, link, ip))
                     last_heartbeat = now
                 if _wait(CHECK_INTERVAL):
                     break
                 continue
 
             if last_state is not False:
-                warn("network OFFLINE detected (wlan_ok=%s)" % wlan_ok)
+                warn("network OFFLINE detected (mode=%s link=%s ip=%s)" % (mode, link, ip))
                 set_status("offline - checking")
             last_state = False
             if offline_since is None:
                 offline_since = now
             elapsed = now - offline_since
-
-            # Step 1: Wi-Fi association
-            if not wlan_ok:
-                set_status("offline - reconnecting Wi-Fi")
-                ok_w, detail = ensure_wlan()
-                info("ensure_wlan -> ok=%s detail=%s" % (ok_w, detail))
-                if ok_w and check_online(timeout=5.0):
-                    info("network RECOVERED after WLAN reconnect")
-                    last_state = True
-                    offline_since = None
-                    last_login_try = 0.0
-                    last_rescue = 0.0
-                    set_status("online")
-                    continue
 
             # Let the lightweight script watchdog try first while its gate is
             # fresh. If the script fails, the gate expires and we take over.
@@ -520,16 +532,13 @@ def run_daemon(stop_event=None, mutex_handle=None):
                 info("script recovery gate expired: rough browser fallback taking over")
                 gate_standby_logged = False
 
-            # Step 2: EVERY recovery attempt starts with browser-UI logout,
-            # then browser-UI login (exactly like the manual reconnect flow:
-            # click logout -> confirm -> fill account/password -> login).
-            # This avoids trusting a "fake online" portal page or a ghost
-            # session left behind by an earlier login attempt.
+            # Conditional browser-UI recovery: chkstatus first; logout only
+            # for fake-online/session-conflict; otherwise direct login.
             if last_login_try == 0.0 or (now - last_login_try) >= LOGIN_RETRY_GAP:
                 last_login_try = now
-                if rescue_logout_then_login(elapsed):
+                if recover_browser(elapsed):
                     info(
-                        "network RECOVERED by browser-UI logout->login (offline=%.0fs)"
+                        "network RECOVERED by browser-UI recovery (offline=%.0fs)"
                         % (time.time() - offline_since)
                     )
                     last_state = True
@@ -539,7 +548,7 @@ def run_daemon(stop_event=None, mutex_handle=None):
                     set_status("online")
                     continue
                 warn(
-                    "browser-UI logout->login did not restore network; next attempt in %ds"
+                    "browser-UI recovery did not restore network; next attempt in %ds"
                     % LOGIN_RETRY_GAP
                 )
             if _wait(5):

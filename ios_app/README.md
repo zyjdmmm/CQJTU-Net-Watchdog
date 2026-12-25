@@ -21,10 +21,10 @@
 
 - 状态卡片：在线 / 正在恢复 / 已断开 / 未配置账号 / 已停止，显示本机 Wi-Fi IP、最近检测时间、自动恢复次数。
 - 检测标准：`https://www.baidu.com` 真实可达才算在线。
-- 自动恢复：读取 Wi-Fi（en0）IPv4，排除 Clash/TUN 的 198.18/15 假地址 → 真实注销接口 `:801/eportal/portal/logout` → 真实登录接口 `:801/eportal/portal/login`（带 AC 参数 `wlan_ac_ip=172.30.20.254`、`wlan_ac_name=Ruijie_Ac_e7b008` 以及所选运营商后缀）→ 25 秒内轮询百度。
+- 自动恢复：读取 Wi-Fi（en0）IPv4，排除 Clash/TUN 的 198.18/15 假地址 → 不跟随重定向探测门户跳转并动态提取 `wlanacip` / `wlanacname` / `wlanuserip` → 请求 `/drcom/chkstatus`，仅假死在线或登录冲突时才先调用 `:801/eportal/portal/logout` → 按“手动覆盖 → 动态提取 → 空值直连 → 旧 Wi-Fi AC 兜底”的顺序调用 `:801/eportal/portal/login`（带所选运营商后缀）→ 25 秒内轮询百度真实可达。
 - 运营商：电信 `@telecom`、移动 `@cmcc`、联通 `@unicom`、校园网（无后缀），与学校门户一致并持久化。
 - 断线和恢复会弹出本地通知；也可在 App 内手动“立即重连”或“打开校园网门户”。
-- 高级设置可修改 AC 参数。
+- 高级设置可选手动覆盖 AC 参数，留空则自动从门户动态提取；所有请求绕过系统代理。
 
 ## iOS 后台限制（务必了解）
 
