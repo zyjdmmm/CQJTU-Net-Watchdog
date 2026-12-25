@@ -1,0 +1,53 @@
+# 本地账号与运行时数据（绝不提交）
+campus_settings.json
+**/campus_settings.json
+*.log
+**/*.log
+**/*.gate
+**/script_status.json
+**/watchdog_status.json
+android_app/keystore/
+android_app/keystore/keystore.properties
+*.keystore
+*.jks
+
+# 构建产物
+**/build/
+**/dist/
+**/__pycache__/
+*.pyc
+*.pyo
+*.spec
+*.exe
+*.apk
+*.ipa
+*.dmg
+
+# 本地浏览器配置与历史调查资料
+edge_ui_profile/
+edge_profile_v2/
+portal_recon/
+old_scripts_ws/
+evidence_v3/
+exe_test/
+browser_evidence/
+/watchdog.log
+/script_watchdog.log
+/evidence_*.png
+/self_service_dashboard.html
+
+# 根目录发布包与历史调试脚本（源码在各平台目录内）
+/*.zip
+/*.tar.gz
+/*.py
+/*.html
+/*.png
+watchdog_script/probe_*.py
+watchdog_v3/diag_*.py
+
+# macOS / 编辑器
+.DS_Store
+.vscode/
+.idea/
+xcuserdata/
+*.xcuserstate

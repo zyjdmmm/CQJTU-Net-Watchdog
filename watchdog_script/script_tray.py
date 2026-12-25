@@ -1,0 +1,267 @@
+# -*- coding: utf-8 -*-
+"""Windows system-tray launcher for the CQJTU network watchdog (formal edition)."""
+import ctypes
+import os
+import sys
+import threading
+
+import pystray
+
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    RESOURCE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+    RESOURCE_DIR = APP_DIR
+if not getattr(sys, "frozen", False):
+    if APP_DIR not in sys.path:
+        sys.path.insert(0, APP_DIR)
+
+import config_store  # noqa: E402
+import modern_ui  # noqa: E402
+import script_watchdog  # noqa: E402
+import startup_manager  # noqa: E402
+import tray_visuals  # noqa: E402
+
+APP_NAME = "重庆交通大学网络看门狗"
+APP_EDITION = "Windows 版"
+APP_TITLE = "%s · %s" % (APP_NAME, APP_EDITION)
+STARTUP_ID = "Http"
+PANEL_TITLE = "%s · 设置与帮助" % APP_NAME
+
+
+def show_already_running():
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            "%s已在运行。\n请查看右下角托盘图标。" % APP_TITLE,
+            APP_TITLE,
+            0x40,
+        )
+    except Exception:
+        pass
+
+
+def notify(icon_obj, title, message):
+    try:
+        if icon_obj is not None:
+            icon_obj.notify(message, title)
+            return True
+    except Exception as exc:
+        script_watchdog.warn("tray notify failed: %r" % (exc,))
+    return False
+
+
+def main():
+    # Keep CLI compatibility when someone passes --once / --status / --help.
+    if len(sys.argv) > 1:
+        return script_watchdog.main()
+
+    mutex = script_watchdog.acquire_single_instance()
+    if mutex is None:
+        script_watchdog.info("another HTTP watchdog instance is already running; exiting")
+        show_already_running()
+        return 0
+
+    stop_event = threading.Event()
+    worker = threading.Thread(
+        target=script_watchdog.run_daemon,
+        args=(script_watchdog.DEFAULT_INTERVAL, stop_event),
+        name="http-watchdog-daemon",
+        daemon=True,
+    )
+    worker.start()
+
+    def open_panel(tab):
+        threading.Thread(
+            target=modern_ui.open_panel,
+            kwargs={
+                "tab": tab,
+                "status_provider": script_watchdog.get_status,
+                "log_func": script_watchdog.info,
+            },
+            name="panel-launcher",
+            daemon=True,
+        ).start()
+
+    def on_settings(icon, item):
+        script_watchdog.info("tray menu: settings clicked")
+        open_panel("settings")
+
+    def on_help(icon, item):
+        script_watchdog.info("tray menu: help clicked")
+        open_panel("help")
+
+    def on_reconnect(icon, item):
+        script_watchdog.info("tray menu: reconnect clicked")
+        threading.Thread(
+            target=script_watchdog.manual_recovery,
+            name="http-manual-recovery",
+            daemon=True,
+        ).start()
+
+    def make_isp_handler(code):
+        def _handler(icon, item):
+            try:
+                cfg = config_store.save_isp(code)
+                script_watchdog.info("tray menu: isp changed to %s" % cfg.get("isp"))
+                notify(
+                    icon,
+                    APP_NAME,
+                    "运营商已切换为：%s\n下次重连将立即生效。" % config_store.isp_label(code),
+                )
+            except Exception as exc:
+                script_watchdog.warn("tray menu: change isp failed: %r" % (exc,))
+                open_panel("settings")
+        return _handler
+
+    def make_isp_checked(code):
+        return lambda item: config_store.load_settings().get("isp") == code
+
+    def on_toggle_startup(icon, item):
+        try:
+            enabled = startup_manager.toggle(STARTUP_ID)
+            script_watchdog.info("tray menu: autostart toggled -> %s" % enabled)
+            notify(
+                icon,
+                APP_NAME,
+                "已开启开机启动。" if enabled else "已关闭开机启动。",
+            )
+        except Exception as exc:
+            script_watchdog.warn("tray menu: autostart toggle failed: %r" % (exc,))
+
+    def on_exit(icon, item):
+        script_watchdog.info("tray menu: exit clicked")
+        stop_event.set()
+        try:
+            modern_ui.close_all_windows()
+        except Exception as exc:
+            script_watchdog.warn("close panels failed: %r" % (exc,))
+        try:
+            icon.visible = False
+        except Exception:
+            pass
+        try:
+            icon.stop()
+        except Exception:
+            pass
+        # Guarantee no hidden UI thread keeps the process alive after Exit.
+        threading.Timer(1.2, lambda: os._exit(0)).start()
+
+    isp_menu = pystray.Menu(
+        *[
+            pystray.MenuItem(
+                label,
+                make_isp_handler(code),
+                checked=make_isp_checked(code),
+            )
+            for code, label, _suffix in config_store.ISP_CHOICES
+        ]
+    )
+
+    menu = pystray.Menu(
+        pystray.MenuItem(
+            lambda item: "状态：%s" % tray_visuals.state_label_zh(
+                tray_visuals.categorize_status(script_watchdog.get_status())
+            ),
+            None,
+            enabled=False,
+        ),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("设置账号密码...", on_settings),
+        pystray.MenuItem("运营商", isp_menu),
+        pystray.MenuItem(
+            "开机启动",
+            on_toggle_startup,
+            checked=lambda item: startup_manager.is_enabled(STARTUP_ID),
+        ),
+        pystray.MenuItem("使用帮助", on_help),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("立即重连（注销 -> 登录）", on_reconnect),
+        pystray.MenuItem("退出", on_exit),
+    )
+    base_icon = tray_visuals.load_icon(RESOURCE_DIR, (0, 132, 138, 255))
+    icon = pystray.Icon(
+        "CQJTU-Watchdog",
+        tray_visuals.with_status_dot(base_icon, "starting"),
+        "%s - %s" % (APP_TITLE, tray_visuals.state_label_zh("starting")),
+        menu,
+    )
+
+    def status_monitor(icon_obj):
+        last_state = None
+        outage_announced = False
+        while not stop_event.is_set():
+            state = tray_visuals.categorize_status(script_watchdog.get_status())
+            if state != last_state:
+                try:
+                    icon_obj.icon = tray_visuals.with_status_dot(base_icon, state)
+                    icon_obj.title = "%s - %s" % (
+                        APP_TITLE,
+                        tray_visuals.state_label_zh(state),
+                    )
+                except Exception as exc:
+                    script_watchdog.warn("tray status update failed: %r" % (exc,))
+
+                if state in ("offline", "recovering"):
+                    if not outage_announced:
+                        outage_announced = True
+                        script_watchdog.info("tray notify: network disconnected")
+                        notify(
+                            icon_obj,
+                            "网络已断开",
+                            "检测到校园网断开，正在自动重连…",
+                        )
+                elif state == "online":
+                    if outage_announced:
+                        outage_announced = False
+                        script_watchdog.info("tray notify: network recovered")
+                        notify(
+                            icon_obj,
+                            "网络已恢复",
+                            "校园网已重新连接，现在可以正常上网。",
+                        )
+                elif state == "unconfigured" and last_state != "unconfigured":
+                    outage_announced = False
+                    notify(
+                        icon_obj,
+                        "尚未配置账号",
+                        "请右键托盘图标 → 设置账号密码，填写自己的校园网账号。",
+                    )
+                last_state = state
+            if stop_event.wait(1.0):
+                break
+
+    def setup(icon_obj):
+        icon_obj.visible = True
+        try:
+            hwnd = ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None)
+            script_watchdog.info("tray icon visible (shell_tray_found=%s)" % bool(hwnd))
+        except Exception as exc:
+            script_watchdog.info("tray icon visible (shell check error: %r)" % (exc,))
+        threading.Thread(
+            target=status_monitor, args=(icon_obj,), name="tray-status", daemon=True
+        ).start()
+
+    script_watchdog.info("tray icon starting: %s" % APP_TITLE)
+    try:
+        icon.run(setup=setup)
+    except Exception as exc:
+        script_watchdog.error("tray icon failed: %r" % (exc,))
+        try:
+            while worker.is_alive() and not stop_event.is_set():
+                worker.join(1.0)
+        except KeyboardInterrupt:
+            stop_event.set()
+    finally:
+        stop_event.set()
+        try:
+            modern_ui.close_all_windows()
+        except Exception:
+            pass
+        script_watchdog.info("tray app exited")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

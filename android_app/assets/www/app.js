@@ -1,0 +1,228 @@
+(function () {
+  "use strict";
+
+  var bridge = window.AndroidBridge || null;
+  var status = null;
+  var settingsLoaded = false;
+  var toastTimer = null;
+  var initialTabChosen = false;
+
+  function $(id) { return document.getElementById(id); }
+
+  function parseJson(text, fallback) {
+    try { return JSON.parse(text); } catch (e) { return fallback; }
+  }
+
+  function toast(message, isError) {
+    var el = $("toast");
+    if (!el) return;
+    el.textContent = message;
+    el.className = "toast show" + (isError ? " error" : "");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = "toast"; }, 2400);
+  }
+
+  function setStateClass(el, state) {
+    if (!el) return;
+    el.className = el.className.replace(/\b(online|recovering|offline|starting|stopped)\b/g, "").trim();
+    el.classList.add(state || "stopped");
+  }
+
+  function showTab(name) {
+    ["status", "settings", "help"].forEach(function (t) {
+      var tab = $("tab-" + t);
+      var pane = $("pane-" + t);
+      if (tab) tab.classList.toggle("active", t === name);
+      if (pane) pane.hidden = (t !== name);
+    });
+    try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); }
+  }
+
+  function setTag(id, ok, okText, warnText) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = ok ? okText : warnText;
+    el.className = "tag " + (ok ? "ok" : "warn");
+  }
+
+  function fillSettings() {
+    if (!bridge) return;
+    var s = parseJson(bridge.getSettings(), {}) || {};
+    $("account").value = s.account || "";
+    $("password").value = s.password || "";
+    var isp = s.isp || "telecom";
+    if (!["telecom", "cmcc", "unicom", "campus"].includes(isp)) isp = "telecom";
+    $("isp").value = isp;
+    $("acIp").value = s.acIp || "172.30.20.254";
+    $("acName").value = s.acName || "Ruijie_Ac_e7b008";
+    settingsLoaded = true;
+  }
+
+  function refresh() {
+    if (!bridge) {
+      $("detail").textContent = "请在 Android 应用内打开此页面。";
+      return;
+    }
+    var st = parseJson(bridge.getStatus(), null);
+    if (!st) return;
+    status = st;
+
+    var state = st.state || "stopped";
+    document.body.setAttribute("data-state", state);
+    setStateClass($("statusDot"), state);
+    setStateClass($("bigDot"), state);
+    $("statusText").textContent = st.text || "未知";
+    $("bigText").textContent = st.text || "未知";
+    $("detail").textContent = st.detail || "";
+
+    $("mWifi").textContent = st.wifiConnected ? "已连接" : "未连接";
+    $("mIp").textContent = st.ip ? st.ip : "--";
+    $("mCheck").textContent = st.lastCheck || "--";
+    $("mRecover").textContent = st.lastRecover || "--";
+
+    var badge = $("heroBadge");
+    if (badge) {
+      badge.textContent = st.running ? ("运行中 · " + (state === "online" ? "守护正常" : "持续守护")) : "未运行";
+    }
+
+    var btnToggle = $("btnToggle");
+    if (st.running) {
+      btnToggle.textContent = "停止看门狗";
+      btnToggle.className = "btn danger";
+    } else {
+      btnToggle.textContent = "启动看门狗";
+      btnToggle.className = "btn primary";
+    }
+    var btnReconnect = $("btnReconnect");
+    btnReconnect.disabled = !st.running || state === "recovering";
+    $("btnPortal").disabled = false;
+
+    var configured = !!st.configured;
+    $("firstRunNotice").hidden = configured;
+    $("saveBtn").textContent = st.running ? "保存设置" : "保存并启动看门狗";
+
+    var notifOk = !!st.notificationEnabled;
+    setTag("notifTag", notifOk, "已开启", "未开启");
+    var btnNotif = $("btnNotif");
+    btnNotif.disabled = notifOk;
+    btnNotif.textContent = notifOk ? "已开启" : "开启通知";
+
+    var batteryOk = !!st.batteryIgnored;
+    setTag("batteryTag", batteryOk, "不限制", "未设置");
+    var btnBattery = $("btnBattery");
+    btnBattery.disabled = batteryOk;
+    btnBattery.textContent = batteryOk ? "已设置" : "设为不限制";
+
+    if (!initialTabChosen) {
+      initialTabChosen = true;
+      if (!configured) {
+        showTab("settings");
+      }
+    }
+  }
+
+  function toggleWatchdog() {
+    if (!bridge || !status) return;
+    if (status.running) {
+      var r = parseJson(bridge.stopWatchdog(), { ok: true });
+      if (r.ok === false) { toast(r.error || "停止失败", true); return; }
+      toast("已停止看门狗");
+      setTimeout(refresh, 350);
+      return;
+    }
+    if (!status.configured) {
+      showTab("settings");
+      toast("请先确认账号设置并保存");
+      return;
+    }
+    var res = parseJson(bridge.startWatchdog(), {});
+    if (res.ok === false) { toast(res.error || "启动失败", true); return; }
+    toast("看门狗已启动");
+    setTimeout(refresh, 500);
+  }
+
+  function saveSettings(ev) {
+    ev.preventDefault();
+    if (!bridge) return;
+    var account = $("account").value.trim();
+    var password = $("password").value;
+    var isp = $("isp").value || "telecom";
+    var acIp = $("acIp").value.trim() || "172.30.20.254";
+    var acName = $("acName").value.trim() || "Ruijie_Ac_e7b008";
+    var errEl = $("saveState");
+    errEl.hidden = true;
+    if (!account) { errEl.textContent = "账号不能为空"; errEl.hidden = false; return; }
+    if (!password) { errEl.textContent = "密码不能为空"; errEl.hidden = false; return; }
+    var res = parseJson(bridge.saveSettings(account, password, isp, acIp, acName), {});
+    if (res.ok === false) {
+      errEl.textContent = res.error || "保存失败";
+      errEl.hidden = false;
+      toast(res.error || "保存失败", true);
+      return;
+    }
+    $("isp").value = isp;
+    $("acIp").value = acIp;
+    $("acName").value = acName;
+    var started = false;
+    if (!status || !status.running) {
+      var startRes = parseJson(bridge.startWatchdog(), {});
+      started = startRes.ok !== false;
+    }
+    toast(started ? "设置已保存，看门狗已启动" : "设置已保存，立即生效");
+    settingsLoaded = true;
+    showTab("status");
+    setTimeout(refresh, 450);
+    setTimeout(refresh, 1200);
+  }
+
+  function reconnectNow() {
+    if (!bridge) return;
+    var res = parseJson(bridge.reconnectNow(), {});
+    if (res.ok === false) { toast(res.error || "无法重连", true); return; }
+    toast("已请求立即重连，正在注销并登录…");
+    setTimeout(refresh, 500);
+  }
+
+  function bindEvents() {
+    document.querySelectorAll(".tab").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        showTab(btn.getAttribute("data-tab"));
+        if (btn.getAttribute("data-tab") === "settings" && !settingsLoaded) fillSettings();
+      });
+    });
+    $("btnToggle").addEventListener("click", toggleWatchdog);
+    $("btnReconnect").addEventListener("click", reconnectNow);
+    $("btnPortal").addEventListener("click", function () {
+      if (!bridge) return;
+      bridge.openPortal();
+      toast("已打开门户网页，可手动登录");
+    });
+    $("btnNotif").addEventListener("click", function () {
+      if (!bridge) return;
+      bridge.openNotificationSettings();
+    });
+    $("btnBattery").addEventListener("click", function () {
+      if (!bridge) return;
+      bridge.openBatterySettings();
+      toast("请在系统弹窗中允许“不限制电池优化”");
+    });
+    $("togglePwd").addEventListener("click", function () {
+      var pwd = $("password");
+      if (pwd.type === "password") {
+        pwd.type = "text";
+        this.textContent = "隐藏";
+      } else {
+        pwd.type = "password";
+        this.textContent = "显示";
+      }
+    });
+    $("settingsForm").addEventListener("submit", saveSettings);
+  }
+
+  window.__refreshFromNative = function () { refresh(); };
+
+  bindEvents();
+  fillSettings();
+  refresh();
+  setInterval(refresh, 1000);
+})();

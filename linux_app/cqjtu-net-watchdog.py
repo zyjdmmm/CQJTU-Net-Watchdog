@@ -1,0 +1,1130 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""重庆交通大学网络看门狗 · Linux 版（无图形界面，纯 Python 标准库）
+
+用法：
+  cqjtu-net-watchdog               查看状态（等同于 status）
+  cqjtu-net-watchdog setup         交互设置账号、密码、运营商
+  cqjtu-net-watchdog install       安装为 systemd 用户服务并立即启动
+  cqjtu-net-watchdog status        查看运行与网络状态
+  cqjtu-net-watchdog watch         终端实时状态面板（Ctrl+C 退出）
+  cqjtu-net-watchdog logs -f       查看/跟踪日志
+  cqjtu-net-watchdog start|stop|restart
+  cqjtu-net-watchdog reconnect     立即手动执行一次 注销 -> 登录 -> 验证百度
+  cqjtu-net-watchdog once          执行一次检测，离线则自动恢复
+  cqjtu-net-watchdog uninstall     卸载 systemd 服务与命令（保留配置）
+  cqjtu-net-watchdog run           前台运行看门狗（systemd 使用）
+"""
+import argparse
+import getpass
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+APP_NAME = "重庆交通大学网络看门狗"
+EDITION = "Linux 版"
+VERSION = "2.0"
+
+PORTAL_HOST = "172.19.7.17"
+PORTAL_URL = "http://172.19.7.17/"
+LOGOUT_ENDPOINT = "http://172.19.7.17:801/eportal/portal/logout"
+LOGIN_ENDPOINT = "http://172.19.7.17:801/eportal/portal/login"
+BAIDU_URL = "https://www.baidu.com/"
+WLAN_AC_IP = "172.30.20.254"
+WLAN_AC_NAME = "Ruijie_Ac_e7b008"
+WIFI_SSID = "cqjtu-wlan"
+WIFI_SSID_ALT = "CQJTU-WLAN"
+
+UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+LOGIN_UA = UA + "|sw:1536|sh:864|dpr:1.0000000149011612"
+
+CHECK_INTERVAL = 3.0
+FAIL_RETRY_INTERVAL = 5.0
+LOGIN_VERIFY_TIMEOUT = 25.0
+LOGIN_RESULT_WAIT = 8.0
+HTTP_TIMEOUT = 5.0
+
+ISP_CHOICES = (
+    ("telecom", "电信", "@telecom"),
+    ("cmcc", "移动", "@cmcc"),
+    ("unicom", "联通", "@unicom"),
+    ("campus", "校园网（无后缀）", ""),
+)
+ISP_SUFFIX = {code: suffix for code, _label, suffix in ISP_CHOICES}
+ISP_LABEL = {code: label for code, label, _suffix in ISP_CHOICES}
+_ISP_ALIASES = {
+    "telecom": "telecom", "电信": "telecom", "ct": "telecom",
+    "cmcc": "cmcc", "移动": "cmcc",
+    "unicom": "unicom", "联通": "unicom", "cu": "unicom",
+    "campus": "campus", "none": "campus", "default": "campus",
+    "校园网": "campus", "无后缀": "campus",
+}
+DEFAULT_ISP = "telecom"
+
+HOME = Path.home()
+CONFIG_DIR = Path(os.environ.get("CQJTU_WATCHDOG_CONFIG_DIR", HOME / ".config" / "cqjtu-net-watchdog"))
+STATE_DIR = Path(os.environ.get("CQJTU_WATCHDOG_STATE_DIR", HOME / ".local" / "state" / "cqjtu-net-watchdog"))
+CONFIG_FILE = CONFIG_DIR / "settings.json"
+STATUS_FILE = STATE_DIR / "status.json"
+LOG_FILE = STATE_DIR / "watchdog.log"
+LOCK_FILE = STATE_DIR / "watchdog.lock"
+BIN_FILE = HOME / ".local" / "bin" / "cqjtu-net-watchdog"
+SYSTEMD_DIR = HOME / ".config" / "systemd" / "user"
+UNIT_NAME = "cqjtu-net-watchdog.service"
+UNIT_FILE = SYSTEMD_DIR / UNIT_NAME
+
+_SSL_CONTEXT = ssl._create_unverified_context()
+_HTTP_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    urllib.request.HTTPSHandler(context=_SSL_CONTEXT),
+)
+_STOP = False
+
+
+# --------------------------------------------------------------------------
+# basic helpers
+# --------------------------------------------------------------------------
+def normalize_isp(isp):
+    code = str(isp if isp is not None else "").strip().lower().lstrip("@")
+    return _ISP_ALIASES.get(code, DEFAULT_ISP)
+
+
+def isp_suffix(isp):
+    return ISP_SUFFIX[normalize_isp(isp)]
+
+
+def isp_label(isp):
+    return ISP_LABEL[normalize_isp(isp)]
+
+
+def load_config():
+    data = {}
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+    except Exception:
+        data = {}
+    return {
+        "account": str(data.get("account") or "").strip(),
+        "password": str(data.get("password") or ""),
+        "isp": normalize_isp(data.get("isp")),
+    }
+
+
+def config_configured(cfg):
+    return bool(str(cfg.get("account") or "").strip() and str(cfg.get("password") or ""))
+
+
+def save_config(account, password, isp):
+    account = str(account or "").strip()
+    password = str(password or "")
+    if not account:
+        raise ValueError("账号不能为空")
+    if not password:
+        raise ValueError("密码不能为空")
+    isp = normalize_isp(isp)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"account": account, "password": password, "isp": isp}, f, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except Exception:
+        pass
+    os.replace(tmp, CONFIG_FILE)
+
+
+def _ensure_state_dir():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_DIR, 0o700)
+    except Exception:
+        pass
+
+
+def log(msg):
+    """Runtime log is ASCII/English to stay readable in any terminal."""
+    line = "%s [%s] %s" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), msg)
+    try:
+        _ensure_state_dir()
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    if os.environ.get("CQJTU_WATCHDOG_VERBOSE") == "1":
+        print(line, flush=True)
+
+
+def now_iso(ts=None):
+    return datetime.fromtimestamp(ts if ts is not None else time.time()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def run_cmd(args, timeout=8.0):
+    try:
+        p = subprocess.run(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return p.returncode, (p.stdout or "").strip()
+    except Exception as exc:
+        return -1, str(exc)
+
+
+def read_status():
+    try:
+        with open(STATUS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_status(runtime, **updates):
+    state = dict(runtime)
+    state.update(updates)
+    state["pid"] = os.getpid()
+    state["hostname"] = socket.gethostname()
+    state["version"] = VERSION
+    state["updated_at"] = time.time()
+    state["updated_text"] = now_iso()
+    _ensure_state_dir()
+    tmp = STATUS_FILE.with_suffix(".json.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, STATUS_FILE)
+    except Exception as exc:
+        log("write_status failed: %r" % (exc,))
+    return state
+
+
+def pid_alive(pid):
+    try:
+        pid = int(pid)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def notify(title, body, urgency="normal"):
+    """Best-effort desktop popup; harmless on headless servers."""
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    exe = shutil.which("notify-send")
+    if not exe:
+        return False
+    try:
+        subprocess.Popen(
+            [exe, "-a", APP_NAME, "-u", urgency, "-t", "8000", title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+        )
+        return True
+    except Exception:
+        return False
+
+
+# --------------------------------------------------------------------------
+# Linux networking
+# --------------------------------------------------------------------------
+def _ip_usable(ip):
+    try:
+        parts = [int(x) for x in str(ip).split(".")]
+        if len(parts) != 4 or any(p < 0 or p > 255 for p in parts):
+            return False
+    except Exception:
+        return False
+    if parts[0] in (0, 127, 169, 224, 255):
+        return False
+    if parts[0] == 198 and parts[1] in (18, 19):
+        return False
+    if parts[0] == 100 and 64 <= parts[1] <= 127:
+        return False
+    return True
+
+
+_VIRTUAL_WORDS = (
+    "tun", "utun", "tap", "clash", "mihomo", "meta", "tailscale", "wg", "zt",
+    "docker", "br-", "veth", "virbr", "vbox", "vmnet", "hyper-v", "lo",
+    "sing-box", "singbox", "wireguard", "openvpn", "ppp",
+)
+
+
+def _default_route_iface():
+    rc, out = run_cmd(["ip", "-4", "route", "show", "default"], timeout=3.0)
+    if rc != 0:
+        return ""
+    for line in out.splitlines():
+        m = re.search(r"\bdev\s+(\S+)", line)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def list_ipv4_interfaces():
+    """Return [(iface, ip)] from `ip -4 -o addr show scope global`."""
+    rc, out = run_cmd(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=3.0)
+    items = []
+    if rc == 0:
+        for line in out.splitlines():
+            m = re.search(r"\binet\s+([0-9.]+)/\d+.*?\bdev\s+(\S+)", line)
+            if m:
+                items.append((m.group(2), m.group(1)))
+    if items:
+        return items
+    # Fallback for minimal containers without iproute2.
+    rc, out = run_cmd(["hostname", "-I"], timeout=3.0)
+    if rc == 0:
+        for token in out.split():
+            if re.match(r"^\d+\.\d+\.\d+\.\d+$", token):
+                items.append(("", token))
+    return items
+
+
+def detect_local_ip():
+    """Pick the real WLAN/physical LAN IPv4, never Clash/TUN fake-ip ranges."""
+    default_iface = _default_route_iface()
+    best = None
+    for iface, ip in list_ipv4_interfaces():
+        if not _ip_usable(ip):
+            continue
+        lname = (iface or "").lower()
+        if any(w in lname for w in _VIRTUAL_WORDS):
+            continue
+        score = 0
+        if any(lname.startswith(p) for p in ("wlan", "wlp", "wlx", "wifi", "wl")):
+            score += 120
+        elif any(lname.startswith(p) for p in ("enp", "eth", "eno", "ens", "enx")):
+            score += 50
+        elif lname:
+            score += 10
+        if default_iface and iface == default_iface:
+            score += 30
+        if best is None or score > best[0]:
+            best = (score, ip)
+    if best is not None:
+        return best[1]
+    # Last resort: UDP route lookup, still rejecting TUN fake-IP ranges.
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((PORTAL_HOST, 80))
+            ip = s.getsockname()[0]
+            if _ip_usable(ip) and not ip.startswith("198.18.") and not ip.startswith("198.19."):
+                return ip
+        finally:
+            s.close()
+    except Exception:
+        pass
+    return ""
+
+
+def current_wifi_ssid():
+    exe = shutil.which("iwgetid")
+    if exe:
+        rc, out = run_cmd([exe, "-r"], timeout=3.0)
+        if rc == 0 and out:
+            return out.strip()
+    exe = shutil.which("nmcli")
+    if exe:
+        rc, out = run_cmd([exe, "-t", "-f", "ACTIVE,SSID", "device", "wifi"], timeout=4.0)
+        if rc == 0:
+            for line in out.splitlines():
+                if line.startswith("yes:"):
+                    return line.split(":", 1)[1].strip()
+    return ""
+
+
+def ensure_wifi_connected():
+    """If Wi-Fi association is gone, ask NetworkManager to bring up cqjtu-wlan."""
+    ssid = current_wifi_ssid()
+    if ssid and ssid.lower() in (WIFI_SSID.lower(), WIFI_SSID_ALT.lower()) and detect_local_ip():
+        return True
+    nmcli = shutil.which("nmcli")
+    if not nmcli:
+        log("ensure_wifi: no usable WLAN IP and nmcli is unavailable")
+        return False
+    log("ensure_wifi: current ssid=%r; trying saved NetworkManager profile" % (ssid,))
+    # Prefer an existing saved connection profile.
+    rc, out = run_cmd([nmcli, "-t", "-f", "NAME,TYPE", "connection", "show"], timeout=5.0)
+    if rc == 0:
+        for line in out.splitlines():
+            if ":" not in line:
+                continue
+            name, ctype = line.rsplit(":", 1)
+            if "wireless" in ctype and name.strip().lower() in (WIFI_SSID.lower(), WIFI_SSID_ALT.lower()):
+                rc2, out2 = run_cmd([nmcli, "connection", "up", name.strip()], timeout=15.0)
+                log("ensure_wifi: nmcli connection up %r rc=%s out=%s" % (name.strip(), rc2, out2[:160]))
+                if rc2 == 0:
+                    return bool(detect_local_ip())
+    rc, out = run_cmd([nmcli, "device", "wifi", "connect", WIFI_SSID], timeout=18.0)
+    log("ensure_wifi: nmcli device wifi connect rc=%s out=%s" % (rc, out[:160]))
+    return rc == 0 and bool(detect_local_ip())
+
+
+# --------------------------------------------------------------------------
+# portal HTTP helpers
+# --------------------------------------------------------------------------
+def http_get(url, timeout=HTTP_TIMEOUT, referer=None):
+    headers = {"User-Agent": UA, "Accept": "*/*"}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with _HTTP_OPENER.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read(200000).decode("utf-8", "replace")
+    except Exception as exc:
+        return 0, repr(exc)
+
+
+def check_online(timeout=HTTP_TIMEOUT):
+    status, body = http_get(BAIDU_URL, timeout=timeout)
+    return status == 200 and "baidu" in (body or "").lower()
+
+
+def redact_url(url):
+    s = re.sub(r"(user_password|password|upass)=([^&]*)", r"\1=***", str(url), flags=re.I)
+    return re.sub(r"(user_account)=([^&]*)", r"\1=***", s, flags=re.I)
+
+
+def parse_jsonp(text):
+    s = (text or "").strip()
+    try:
+        start = s.find("{")
+        end = s.rfind("}")
+        if start >= 0 and end > start:
+            return json.loads(s[start:end + 1])
+    except Exception:
+        pass
+    return {}
+
+
+def response_summary(text):
+    obj = parse_jsonp(text)
+    if obj:
+        return "result=%s msg=%s" % (obj.get("result"), str(obj.get("msg", ""))[:120])
+    return "body=%s" % (text or "")[:120].replace("\n", " ")
+
+
+def manual_page_url(ip):
+    return "http://%s/a79.htm?wlanuserip=%s&wlanacip=%s&wlanacname=%s" % (
+        PORTAL_HOST, ip or "0.0.0.0", WLAN_AC_IP, WLAN_AC_NAME)
+
+
+def build_logout_url(ip):
+    params = [
+        ("callback", "dr%d" % random.randint(1001, 1999)),
+        ("login_method", "1"),
+        ("user_account", "drcom"),
+        ("user_password", "123"),
+        ("ac_logout", "1"),
+        ("register_mode", "1"),
+        ("wlan_user_ip", ip),
+        ("wlan_user_ipv6", ""),
+        ("wlan_vlan_id", "1"),
+        ("wlan_user_mac", "000000000000"),
+        ("wlan_ac_ip", ""),
+        ("wlan_ac_name", ""),
+        ("jsVersion", "4.2.2"),
+        ("v", str(random.randint(500, 9999))),
+        ("lang", "zh"),
+    ]
+    return LOGOUT_ENDPOINT + "?" + urllib.parse.urlencode(params)
+
+
+def build_login_url(cfg, ip):
+    account = str(cfg.get("account") or "").strip()
+    password = str(cfg.get("password") or "")
+    if not account or not password:
+        raise ValueError("account/password not configured")
+    suffix = isp_suffix(cfg.get("isp"))
+    params = [
+        ("callback", "dr1006"),
+        ("login_method", "1"),
+        ("user_account", ",0,%s%s" % (account, suffix)),
+        ("user_password", password),
+        ("wlan_user_ip", ip),
+        ("wlan_user_ipv6", ""),
+        ("wlan_user_mac", "000000000000"),
+        ("wlan_vlan_id", "0"),
+        ("wlan_ac_ip", WLAN_AC_IP),
+        ("wlan_ac_name", WLAN_AC_NAME),
+        ("mac_type", "0"),
+        ("UA", LOGIN_UA),
+        ("jsVersion", "4.2.2"),
+        ("terminal_type", "1"),
+        ("lang", "zh-cn"),
+        ("v", str(random.randint(500, 9999))),
+        ("lang", "zh"),
+    ]
+    return LOGIN_ENDPOINT + "?" + urllib.parse.urlencode(params, safe="")
+
+
+def portal_logout(ip):
+    url = build_logout_url(ip)
+    log("logout request: ip=%s" % ip)
+    status, body = http_get(url, timeout=8.0, referer=PORTAL_URL)
+    ok = status == 200 and parse_jsonp(body).get("result") == 1
+    log("logout response: http=%s %s" % (status, response_summary(body)))
+    return ok
+
+
+def portal_login(cfg, ip):
+    try:
+        url = build_login_url(cfg, ip)
+    except ValueError as exc:
+        log("login skipped: %s" % exc)
+        return False
+    log("login request: %s" % redact_url(url))
+    status, body = http_get(url, timeout=10.0, referer=manual_page_url(ip))
+    log("login response: http=%s %s" % (status, response_summary(body)))
+    return status == 200
+
+
+def recover_once(cfg, log_prefix="recover"):
+    """Real logout -> real login (with AC params + selected ISP) -> verify baidu."""
+    ip = detect_local_ip()
+    if not ip:
+        log("%s: no usable local IP; trying NetworkManager Wi-Fi reconnect" % log_prefix)
+        ensure_wifi_connected()
+        ip = detect_local_ip()
+    if not ip:
+        log("%s: aborted, still no usable local IP" % log_prefix)
+        return False
+
+    log("%s: local_ip=%s isp=%s suffix=%r" % (
+        log_prefix, ip, normalize_isp(cfg.get("isp")), isp_suffix(cfg.get("isp"))))
+    try:
+        portal_logout(ip)
+    except Exception as exc:
+        log("%s: logout exception %r" % (log_prefix, exc))
+    time.sleep(0.4)
+    try:
+        portal_login(cfg, ip)
+    except Exception as exc:
+        log("%s: login exception %r" % (log_prefix, exc))
+
+    deadline = time.time() + LOGIN_VERIFY_TIMEOUT
+    while time.time() < deadline:
+        if check_online(timeout=4.0):
+            log("%s: SUCCESS - baidu is reachable" % log_prefix)
+            return True
+        time.sleep(1.2)
+    log("%s: FAILED - baidu still unreachable after %.0fs" % (log_prefix, LOGIN_VERIFY_TIMEOUT))
+    return False
+
+
+# --------------------------------------------------------------------------
+# daemon
+# --------------------------------------------------------------------------
+def _acquire_lock():
+    _ensure_state_dir()
+    try:
+        import fcntl
+    except Exception:
+        return None
+    fh = open(LOCK_FILE, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except Exception:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh
+
+
+def _handle_signal(_signum, _frame):
+    global _STOP
+    _STOP = True
+
+
+def run_daemon():
+    global _STOP
+    _STOP = False
+    lock = _acquire_lock()
+    if lock is None:
+        print("看门狗已经在运行（或状态目录不可写），无需重复启动。")
+        return 1
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    started = time.time()
+    runtime = {
+        "state": "starting",
+        "label": "启动中",
+        "online": False,
+        "local_ip": "",
+        "last_check": None,
+        "last_check_text": "--",
+        "last_success": None,
+        "last_success_text": "--",
+        "last_error": "",
+        "outage_since": None,
+        "recovered_at": None,
+        "recoveries": 0,
+        "started_at": started,
+        "started_text": now_iso(started),
+        "isp": DEFAULT_ISP,
+        "isp_label": isp_label(DEFAULT_ISP),
+        "account_configured": False,
+    }
+    write_status(runtime)
+    log("watchdog daemon started (version=%s)" % VERSION)
+
+    outage_announced = False
+    outage_since = None
+    last_logged_state = None
+
+    while not _STOP:
+        loop_start = time.time()
+        cfg = load_config()
+        runtime["isp"] = cfg["isp"]
+        runtime["isp_label"] = isp_label(cfg["isp"])
+        runtime["account_configured"] = config_configured(cfg)
+        if not config_configured(cfg):
+            if last_logged_state != "unconfigured":
+                log("account not configured; run 'cqjtu-net-watchdog setup'")
+                last_logged_state = "unconfigured"
+            write_status(
+                runtime,
+                state="unconfigured",
+                label="未配置账号",
+                online=False,
+                local_ip=detect_local_ip(),
+                last_check=time.time(),
+                last_check_text=now_iso(),
+                last_error="请先运行 cqjtu-net-watchdog setup 配置账号密码",
+            )
+            time.sleep(2.0)
+            continue
+
+        ip = detect_local_ip()
+        online = check_online(timeout=HTTP_TIMEOUT)
+        checked_at = time.time()
+        if not online and not ip:
+            ensure_wifi_connected()
+            ip = detect_local_ip()
+        runtime["local_ip"] = ip
+        runtime["last_check"] = checked_at
+        runtime["last_check_text"] = now_iso(checked_at)
+
+        if online:
+            if outage_announced or outage_since is not None:
+                runtime["recoveries"] = int(runtime.get("recoveries") or 0) + 1
+                runtime["recovered_at"] = now_iso(checked_at)
+                notify("网络已恢复", "校园网已重新连接，现在可以正常上网。", "normal")
+                log("network RECOVERED; baidu reachable; ip=%s" % ip)
+                outage_announced = False
+                outage_since = None
+                last_logged_state = "online"
+            elif last_logged_state != "online":
+                log("network ONLINE ip=%s" % ip)
+                last_logged_state = "online"
+            runtime["last_success"] = checked_at
+            runtime["last_success_text"] = now_iso(checked_at)
+            runtime["outage_since"] = None
+            runtime["last_error"] = ""
+            write_status(
+                runtime,
+                state="online",
+                label="在线",
+                online=True,
+                last_error="",
+                outage_since=None,
+            )
+            sleep_for = CHECK_INTERVAL
+        else:
+            if outage_since is None:
+                outage_since = checked_at
+            runtime["outage_since"] = now_iso(outage_since)
+            if not outage_announced:
+                outage_announced = True
+                notify("网络已断开", "检测到校园网断开，正在自动重连…", "critical")
+                log("network OFFLINE ip=%s; starting auto recovery" % ip)
+            else:
+                log("network still offline ip=%s; retrying recovery" % ip)
+            last_logged_state = "recovering"
+            write_status(
+                runtime,
+                state="recovering",
+                label="正在恢复",
+                online=False,
+                outage_since=now_iso(outage_since),
+                last_error="",
+            )
+            ok = recover_once(cfg, "recover")
+            if ok:
+                done_at = time.time()
+                runtime["recoveries"] = int(runtime.get("recoveries") or 0) + 1
+                runtime["recovered_at"] = now_iso(done_at)
+                runtime["last_success"] = done_at
+                runtime["last_success_text"] = now_iso(done_at)
+                runtime["last_check"] = done_at
+                runtime["last_check_text"] = now_iso(done_at)
+                runtime["outage_since"] = None
+                runtime["last_error"] = ""
+                notify("网络已恢复", "校园网已重新连接，现在可以正常上网。", "normal")
+                outage_announced = False
+                outage_since = None
+                last_logged_state = "online"
+                write_status(
+                    runtime,
+                    state="online",
+                    label="在线",
+                    online=True,
+                    outage_since=None,
+                    last_error="",
+                )
+                sleep_for = CHECK_INTERVAL
+            else:
+                runtime["last_error"] = "自动重连失败，将继续重试"
+                write_status(
+                    runtime,
+                    state="offline",
+                    label="已断开",
+                    online=False,
+                    outage_since=now_iso(outage_since),
+                    last_error=runtime["last_error"],
+                )
+                sleep_for = FAIL_RETRY_INTERVAL
+
+        # Interruptible sleep so stop/restart is immediate.
+        end_sleep = loop_start + sleep_for
+        while not _STOP and time.time() < end_sleep:
+            time.sleep(min(0.25, max(0.0, end_sleep - time.time())))
+
+    write_status(runtime, state="stopped", label="已停止", online=False)
+    log("watchdog daemon stopped")
+    try:
+        lock.close()
+    except Exception:
+        pass
+    return 0
+
+
+# --------------------------------------------------------------------------
+# CLI commands
+# --------------------------------------------------------------------------
+COLORS = {
+    "green": "\033[92m", "red": "\033[91m", "yellow": "\033[93m",
+    "gray": "\033[90m", "cyan": "\033[96m", "bold": "\033[1m", "reset": "\033[0m",
+}
+
+
+def _c(text, color, enabled):
+    return "%s%s%s" % (COLORS.get(color, ""), text, COLORS["reset"]) if enabled else text
+
+
+def _fmt_duration(seconds):
+    try:
+        seconds = int(max(0, seconds))
+    except Exception:
+        return "--"
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return "%02d:%02d:%02d" % (h, m, s)
+
+
+def _service_active_state():
+    if not shutil.which("systemctl"):
+        return ""
+    rc, out = run_cmd(["systemctl", "--user", "is-active", UNIT_NAME], timeout=3.0)
+    return out.strip() if rc == 0 or out else ""
+
+
+def cmd_status(_args=None):
+    color = sys.stdout.isatty()
+    st = read_status()
+    active = _service_active_state()
+    pid = st.get("pid")
+    running = bool(st) and pid_alive(pid)
+    cfg = load_config()
+    configured = config_configured(cfg)
+
+    print()
+    print(_c("  %s · %s %s" % (APP_NAME, EDITION, VERSION), "bold", color))
+    print(_c("  " + "─" * 46, "gray", color))
+    if running:
+        age = time.time() - float(st.get("started_at") or time.time())
+        print("  服务状态   %s 正在运行  PID %s  已运行 %s" % (
+            _c("●", "green", color), pid, _fmt_duration(age)))
+    else:
+        print("  服务状态   %s 未运行%s" % (
+            _c("○", "gray", color),
+            "（上次进程已退出）" if st else "",
+        ))
+
+    state = st.get("state") if running else "stopped"
+    if not running:
+        state_text = _c("○ 未运行", "gray", color)
+    elif state == "online":
+        state_text = _c("● 在线", "green", color)
+    elif state == "recovering":
+        state_text = _c("● 正在恢复", "yellow", color)
+    elif state == "offline":
+        state_text = _c("● 已断开", "red", color)
+    elif state == "unconfigured":
+        state_text = _c("● 未配置账号", "yellow", color)
+    else:
+        state_text = _c("● 启动中", "cyan", color)
+    print("  网络状态   %s" % state_text)
+
+    if running:
+        stale = time.time() - float(st.get("updated_at") or time.time())
+        if stale > 20:
+            print("  更新时间   %s（已 %d 秒未更新，程序可能卡住）" % (
+                st.get("updated_text", "--"), int(stale)))
+        ip = st.get("local_ip") or "--"
+        print("  本机 Wi-Fi IP  %s" % ip)
+        print("  运营商     %s（%s）" % (isp_label(cfg["isp"]), isp_suffix(cfg["isp"]) or "无后缀"))
+        print("  最近检测   %s" % st.get("last_check_text", "--"))
+        print("  最近在线   %s" % st.get("last_success_text", "--"))
+        if st.get("recovered_at"):
+            print("  最近恢复   %s" % st.get("recovered_at"))
+        print("  自动恢复   %s 次" % st.get("recoveries", 0))
+        if st.get("outage_since"):
+            print("  断开开始   %s" % st.get("outage_since"))
+        if st.get("last_error"):
+            print("  提示       %s" % st.get("last_error"))
+    else:
+        if configured:
+            print("  运营商     %s（%s）" % (isp_label(cfg["isp"]), isp_suffix(cfg["isp"]) or "无后缀"))
+            print("  启动方式   cqjtu-net-watchdog start   或   cqjtu-net-watchdog install")
+        else:
+            print("  配置状态   %s" % _c("尚未配置账号密码", "yellow", color))
+            print("  下一步     cqjtu-net-watchdog setup   （填写账号、密码和运营商）")
+        if active == "active" and not running:
+            print("  提示       systemd 显示服务为 active，但状态文件未更新；可运行 logs 查看日志")
+        elif active == "failed":
+            print("  提示       systemd 服务处于 failed；可运行 logs 查看原因")
+    print("  状态文件   %s" % STATUS_FILE)
+    print("  日志文件   %s" % LOG_FILE)
+    if configured and active != "active" and not running:
+        print(_c("  提示：运行 cqjtu-net-watchdog install 可安装为 systemd 用户服务并开机自启。", "gray", color))
+    print()
+    return 0
+
+
+def cmd_watch(_args):
+    color = sys.stdout.isatty()
+    try:
+        while True:
+            if color:
+                sys.stdout.write("\033[H\033[J")
+            cmd_status()
+            print(_c("  实时刷新中，每 1 秒更新；按 Ctrl+C 退出。", "gray", color))
+            sys.stdout.flush()
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        print("\n已退出实时状态面板。")
+    return 0
+
+
+def _pick_isp_interactive(current):
+    print("请选择运营商（与学校门户登录页一致）：")
+    codes = [c for c, _l, _s in ISP_CHOICES]
+    default_idx = codes.index(normalize_isp(current)) + 1
+    for i, (code, label, suffix) in enumerate(ISP_CHOICES, 1):
+        mark = "*" if code == normalize_isp(current) else " "
+        print("  %s %d. %s%s" % (mark, i, label, ("（%s）" % suffix) if suffix else ""))
+    raw = input("输入序号 [直接回车=%d]：" % default_idx).strip()
+    if not raw:
+        return normalize_isp(current)
+    if raw.isdigit() and 1 <= int(raw) <= len(ISP_CHOICES):
+        return ISP_CHOICES[int(raw) - 1][0]
+    return normalize_isp(raw)
+
+
+def cmd_setup(_args):
+    old = load_config()
+    print("配置 %s（仅保存在本机 %s，权限 600）" % (APP_NAME, CONFIG_FILE))
+    acc = input("校园网账号%s：" % ((" [%s]" % old["account"]) if old["account"] else "")).strip()
+    if not acc:
+        acc = old["account"]
+    if old["password"]:
+        pwd = getpass.getpass("上网密码 [直接回车保持原密码]：")
+        if not pwd:
+            pwd = old["password"]
+    else:
+        pwd = getpass.getpass("上网密码：")
+    isp = _pick_isp_interactive(old["isp"])
+    try:
+        save_config(acc, pwd, isp)
+    except ValueError as exc:
+        print("保存失败：%s" % exc)
+        return 1
+    print("已保存：账号 %s，运营商 %s。" % (acc, isp_label(isp)))
+    if shutil.which("systemctl") and UNIT_FILE.exists():
+        rc, _out = run_cmd(["systemctl", "--user", "restart", UNIT_NAME], timeout=8.0)
+        print("已重启 systemd 服务（rc=%s）。" % rc)
+    print("下一步：运行 cqjtu-net-watchdog install 安装并启动，或 start 启动。")
+    return 0
+
+
+def _unit_text():
+    script = str(BIN_FILE)
+    return """[Unit]
+Description=%s（Linux 版）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 "%s" run
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
+""" % (APP_NAME, script)
+
+
+def cmd_install(_args):
+    BIN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    script_src = Path(os.path.abspath(__file__))
+    if script_src.resolve() != BIN_FILE.resolve():
+        shutil.copyfile(script_src, BIN_FILE)
+    try:
+        os.chmod(BIN_FILE, 0o755)
+    except Exception:
+        pass
+    SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
+    UNIT_FILE.write_text(_unit_text(), encoding="utf-8")
+    print("已安装命令：%s" % BIN_FILE)
+    print("已写入服务：%s" % UNIT_FILE)
+    path_env = os.environ.get("PATH", "")
+    if str(BIN_FILE.parent) not in path_env.split(":"):
+        print("提示：%s 可能不在 PATH 中，可把下面一行加入 ~/.bashrc：" % BIN_FILE.parent)
+        print('  export PATH="$HOME/.local/bin:$PATH"')
+    if not shutil.which("systemctl"):
+        print("未找到 systemctl，无法注册为 systemd 服务。可直接运行：")
+        print("  %s run" % BIN_FILE)
+        return 0
+    rc, out = run_cmd(["systemctl", "--user", "show-environment"], timeout=5.0)
+    if rc != 0:
+        print("无法连接 systemd 用户会话（%s）。" % out[:160])
+        print("可手动运行：%s run   （或先登录桌面会话后再执行 install）" % BIN_FILE)
+        return 1
+    run_cmd(["systemctl", "--user", "daemon-reload"], timeout=8.0)
+    rc, out = run_cmd(["systemctl", "--user", "enable", "--now", UNIT_NAME], timeout=12.0)
+    if rc != 0:
+        print("启用服务失败：%s" % out)
+        return 1
+    # Always restart so an updated script file is loaded immediately.
+    run_cmd(["systemctl", "--user", "restart", UNIT_NAME], timeout=8.0)
+    print("已启用并启动 systemd 用户服务：%s" % UNIT_NAME)
+    print("现在可以运行：cqjtu-net-watchdog status   或   cqjtu-net-watchdog watch")
+    if not config_configured(load_config()):
+        print("⚠ 尚未配置账号：请运行 cqjtu-net-watchdog setup")
+    return 0
+
+
+def cmd_uninstall(args):
+    purge = bool(getattr(args, "purge", False))
+    if shutil.which("systemctl"):
+        run_cmd(["systemctl", "--user", "disable", "--now", UNIT_NAME], timeout=8.0)
+    try:
+        if UNIT_FILE.exists():
+            UNIT_FILE.unlink()
+    except Exception:
+        pass
+    if shutil.which("systemctl"):
+        run_cmd(["systemctl", "--user", "daemon-reload"], timeout=8.0)
+    try:
+        if BIN_FILE.exists():
+            BIN_FILE.unlink()
+    except Exception:
+        pass
+    if purge:
+        try:
+            if CONFIG_FILE.exists():
+                CONFIG_FILE.unlink()
+        except Exception:
+            pass
+    print("已卸载 systemd 服务与命令。" + ("已删除配置。" if purge else "配置已保留。"))
+    return 0
+
+
+def _systemctl_action(action):
+    if not shutil.which("systemctl"):
+        print("未找到 systemctl，请直接运行：%s run" % BIN_FILE)
+        return 1
+    if action == "restart":
+        run_cmd(["systemctl", "--user", "daemon-reload"], timeout=6.0)
+    rc, out = run_cmd(["systemctl", "--user", action, UNIT_NAME], timeout=10.0)
+    if rc != 0:
+        print("systemctl --user %s 失败：%s" % (action, out[:200]))
+        if action == "start":
+            print("若尚未安装服务，请先运行 cqjtu-net-watchdog install。")
+        return 1
+    print("已执行：systemctl --user %s %s" % (action, UNIT_NAME))
+    return 0
+
+
+def cmd_logs(args):
+    if not LOG_FILE.exists():
+        print("暂无日志：%s" % LOG_FILE)
+        return 0
+    lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    tail = lines[-int(args.lines):]
+    for line in tail:
+        print(line)
+    if args.follow:
+        try:
+            from collections import deque
+            with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(0, os.SEEK_END)
+                while True:
+                    line = f.readline()
+                    if line:
+                        print(line.rstrip("\n"), flush=True)
+                    else:
+                        time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
+def cmd_once(_args):
+    cfg = load_config()
+    if not config_configured(cfg):
+        print("尚未配置账号，请先运行：cqjtu-net-watchdog setup")
+        return 1
+    if check_online(timeout=5.0):
+        print("在线：https://www.baidu.com 可达。")
+        return 0
+    print("检测到离线，开始执行 注销 -> 登录 -> 验证百度 ...")
+    ok = recover_once(cfg, "once")
+    print("结果：%s" % ("已恢复，百度可达。" if ok else "恢复失败，请查看日志或稍后重试。"))
+    return 0 if ok else 1
+
+
+def cmd_reconnect(_args):
+    cfg = load_config()
+    if not config_configured(cfg):
+        print("尚未配置账号，请先运行：cqjtu-net-watchdog setup")
+        return 1
+    print("手动重连：注销 -> 登录 -> 验证百度 ...")
+    ok = recover_once(cfg, "manual")
+    print("结果：%s" % ("已恢复，百度可达。" if ok else "恢复失败；请查看 cqjtu-net-watchdog logs。"))
+    return 0 if ok else 1
+
+
+def cmd_logout(_args):
+    ip = detect_local_ip()
+    if not ip:
+        print("找不到可用的本机 Wi-Fi IP。")
+        return 1
+    ok = portal_logout(ip)
+    print("注销%s（ip=%s）" % ("成功" if ok else "未确认成功", ip))
+    return 0 if ok else 1
+
+
+def cmd_login(_args):
+    cfg = load_config()
+    if not config_configured(cfg):
+        print("尚未配置账号，请先运行：cqjtu-net-watchdog setup")
+        return 1
+    ip = detect_local_ip()
+    if not ip:
+        print("找不到可用的本机 Wi-Fi IP。")
+        return 1
+    portal_login(cfg, ip)
+    time.sleep(0.8)
+    ok = check_online(timeout=5.0)
+    print("登录请求已发送；百度检测：%s" % ("在线" if ok else "仍不可达"))
+    return 0 if ok else 1
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="cqjtu-net-watchdog",
+        description="%s · %s（无图形界面，状态清晰可见）" % (APP_NAME, EDITION),
+    )
+    p.add_argument("--version", action="version", version="%s %s %s" % (APP_NAME, EDITION, VERSION))
+    sub = p.add_subparsers(dest="command")
+
+    sub.add_parser("status", help="查看运行与网络状态（默认命令）")
+    sub.add_parser("watch", help="终端实时状态面板")
+    sub.add_parser("setup", help="交互设置账号、密码、运营商")
+    sub.add_parser("install", help="安装为 systemd 用户服务并启动")
+    un = sub.add_parser("uninstall", help="卸载服务和命令")
+    un.add_argument("--purge", action="store_true", help="同时删除本地账号配置")
+    for act in ("start", "stop", "restart"):
+        sub.add_parser(act, help="systemctl --user %s" % act)
+    lg = sub.add_parser("logs", help="查看日志")
+    lg.add_argument("-n", "--lines", type=int, default=60, help="显示最近 N 行，默认 60")
+    lg.add_argument("-f", "--follow", action="store_true", help="持续跟踪日志")
+    sub.add_parser("run", help="前台运行看门狗（systemd 使用）")
+    sub.add_parser("once", help="检测一次，离线则自动恢复")
+    sub.add_parser("reconnect", help="立即执行一次注销 -> 登录 -> 验证百度")
+    sub.add_parser("logout", help="仅执行门户注销")
+    sub.add_parser("login", help="仅执行门户登录并验证百度")
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    cmd = args.command or "status"
+    if cmd == "status":
+        return cmd_status(args)
+    if cmd == "watch":
+        return cmd_watch(args)
+    if cmd == "setup":
+        return cmd_setup(args)
+    if cmd == "install":
+        return cmd_install(args)
+    if cmd == "uninstall":
+        return cmd_uninstall(args)
+    if cmd in ("start", "stop", "restart"):
+        return _systemctl_action(cmd)
+    if cmd == "logs":
+        return cmd_logs(args)
+    if cmd == "run":
+        return run_daemon()
+    if cmd == "once":
+        return cmd_once(args)
+    if cmd == "reconnect":
+        return cmd_reconnect(args)
+    if cmd == "logout":
+        return cmd_logout(args)
+    if cmd == "login":
+        return cmd_login(args)
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
