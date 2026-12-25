@@ -37,7 +37,7 @@ from pathlib import Path
 
 APP_NAME = "重庆交通大学网络看门狗"
 EDITION = "Linux 版"
-VERSION = "2.1"
+VERSION = "2.2"
 
 PORTAL_HOST = "172.19.7.17"
 PORTAL_URL = "http://172.19.7.17/"
@@ -75,7 +75,7 @@ ISP_CHOICES = (
     ("telecom", "电信", "@telecom"),
     ("cmcc", "移动", "@cmcc"),
     ("unicom", "联通", "@unicom"),
-    ("campus", "校园网（无后缀）", ""),
+    ("campus", "校园网", ""),
 )
 ISP_SUFFIX = {code: suffix for code, _label, suffix in ISP_CHOICES}
 ISP_LABEL = {code: label for code, label, _suffix in ISP_CHOICES}
@@ -160,8 +160,6 @@ def load_config():
         "isp": normalize_isp(data.get("isp")),
         "network_mode": normalize_network_mode(data.get("network_mode")),
         "ssid": normalize_ssid(data.get("ssid")),
-        "ac_ip": str(data.get("ac_ip") or "").strip(),
-        "ac_name": str(data.get("ac_name") or "").strip(),
     }
 
 
@@ -169,7 +167,7 @@ def config_configured(cfg):
     return bool(str(cfg.get("account") or "").strip() and str(cfg.get("password") or ""))
 
 
-def save_config(account, password, isp, network_mode=None, ssid=None, ac_ip=None, ac_name=None):
+def save_config(account, password, isp, network_mode=None, ssid=None):
     account = str(account or "").strip()
     password = str(password or "")
     if not account:
@@ -186,8 +184,6 @@ def save_config(account, password, isp, network_mode=None, ssid=None, ac_ip=None
             network_mode if network_mode is not None else old.get("network_mode")
         ),
         "ssid": normalize_ssid(ssid if ssid is not None else old.get("ssid")),
-        "ac_ip": str(ac_ip if ac_ip is not None else old.get("ac_ip") or "").strip(),
-        "ac_name": str(ac_name if ac_name is not None else old.get("ac_name") or "").strip(),
     }
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_FILE.with_suffix(".json.tmp")
@@ -650,8 +646,6 @@ def build_ac_candidates(cfg, portal_ctx=None, wireless=False):
         seen.add((ip, name))
         out.append((ip, name, source))
 
-    if cfg.get("ac_ip") or cfg.get("ac_name"):
-        add(cfg.get("ac_ip"), cfg.get("ac_name"), "manual")
     if portal_ctx.get("ac_ip") or portal_ctx.get("ac_name"):
         add(portal_ctx.get("ac_ip"), portal_ctx.get("ac_name"), "portal")
     add("", "", "empty")
@@ -1175,7 +1169,7 @@ def cmd_status(_args=None):
         print("  网络模式   %s（当前链路：%s）" % (
             NETWORK_MODE_LABEL.get(cfg["network_mode"], cfg["network_mode"]),
             st.get("link") or "--"))
-        print("  运营商     %s（%s）" % (isp_label(cfg["isp"]), isp_suffix(cfg["isp"]) or "无后缀"))
+        print("  运营商     %s" % isp_label(cfg["isp"]))
         print("  最近检测   %s" % st.get("last_check_text", "--"))
         print("  最近在线   %s" % st.get("last_success_text", "--"))
         if st.get("recovered_at"):
@@ -1188,7 +1182,7 @@ def cmd_status(_args=None):
     else:
         if configured:
             print("  网络模式   %s" % NETWORK_MODE_LABEL.get(cfg["network_mode"], cfg["network_mode"]))
-            print("  运营商     %s（%s）" % (isp_label(cfg["isp"]), isp_suffix(cfg["isp"]) or "无后缀"))
+            print("  运营商     %s" % isp_label(cfg["isp"]))
             print("  启动方式   cqjtu-net-watchdog start   或   cqjtu-net-watchdog install")
         else:
             print("  配置状态   %s" % _c("尚未配置账号密码", "yellow", color))
@@ -1224,9 +1218,9 @@ def _pick_isp_interactive(current):
     print("请选择运营商（与学校门户登录页一致）：")
     codes = [c for c, _l, _s in ISP_CHOICES]
     default_idx = codes.index(normalize_isp(current)) + 1
-    for i, (code, label, suffix) in enumerate(ISP_CHOICES, 1):
+    for i, (code, label, _suffix) in enumerate(ISP_CHOICES, 1):
         mark = "*" if code == normalize_isp(current) else " "
-        print("  %s %d. %s%s" % (mark, i, label, ("（%s）" % suffix) if suffix else ""))
+        print("  %s %d. %s" % (mark, i, label))
     raw = input("输入序号 [直接回车=%d]：" % default_idx).strip()
     if not raw:
         return normalize_isp(current)
@@ -1268,13 +1262,8 @@ def cmd_setup(_args):
     if network_mode in ("auto", "wifi"):
         raw = input("Wi-Fi 名称 SSID [直接回车=%s]：" % old["ssid"]).strip()
         ssid = normalize_ssid(raw or old["ssid"])
-    print("以下为可选项，直接回车保持当前值（默认均为空，自动从门户动态提取）：")
-    raw = input("手动覆盖 wlan_ac_ip%s：" % ((" [%s]" % old["ac_ip"]) if old["ac_ip"] else "")).strip()
-    ac_ip = raw if raw else old["ac_ip"]
-    raw = input("手动覆盖 wlan_ac_name%s：" % ((" [%s]" % old["ac_name"]) if old["ac_name"] else "")).strip()
-    ac_name = raw if raw else old["ac_name"]
     try:
-        save_config(acc, pwd, isp, network_mode, ssid, ac_ip, ac_name)
+        save_config(acc, pwd, isp, network_mode, ssid)
     except ValueError as exc:
         print("保存失败：%s" % exc)
         return 1

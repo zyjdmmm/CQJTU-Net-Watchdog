@@ -38,7 +38,6 @@ extension View {
 struct ContentView: View {
     @EnvironmentObject var model: WatchdogModel
     @State private var errorText = ""
-    @State private var showAdvanced = false
 
     var body: some View {
         NavigationStack {
@@ -159,24 +158,6 @@ struct ContentView: View {
                 .pickerStyle(.menu)
             }
 
-            Text("与学校门户登录页一致：电信 @telecom、移动 @cmcc、联通 @unicom、校园网（无后缀）。选择会保存在本机并用于登录。")
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-            DisclosureGroup("高级：手动覆盖 AC 参数（一般留空，自动动态提取）", isExpanded: $showAdvanced) {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("wlan_ac_ip（留空=自动提取）", text: $model.acIp)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("wlan_ac_name（留空=自动提取）", text: $model.acName)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                .padding(.top, 6)
-            }
-
             if !errorText.isEmpty {
                 Text(errorText)
                     .font(.footnote)
@@ -222,7 +203,7 @@ struct ContentView: View {
             Button {
                 model.reconnectNow()
             } label: {
-                Label("立即重连（按需注销 -> 动态 AC 登录）", systemImage: "arrow.clockwise")
+                Label("立即重连", systemImage: "arrow.clockwise")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -244,13 +225,13 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("使用帮助")
                 .font(.headline)
-            Text("1. 只认一个标准：https://www.baidu.com 真实可达。断线或恢复时会弹出本地通知。")
+            Text("1. 填好账号、密码并选择运营商后保存。看门狗会自动检测网络并在掉线时重连，断线和恢复都会弹出通知。")
                 .font(.footnote)
-            Text("2. 恢复流程：确认 Wi-Fi IP -> 不跟随重定向探测门户跳转并动态提取 wlanacip/wlanacname/wlanuserip -> 请求 /drcom/chkstatus；仅门户显示在线但百度不通（假死会话）或登录提示会话冲突时才先注销 -> 按“手动覆盖 → 动态提取 → 空值直连 → 旧 Wi-Fi AC 兜底”的顺序登录 -> 验证百度真正可达。")
+            Text("2. 必须连接校园网 Wi-Fi（cqjtu-wlan）；若系统提示此 Wi-Fi 无法访问互联网，请选择保持连接。")
                 .font(.footnote)
-            Text("3. 必须连接 cqjtu-wlan；若系统提示此 Wi-Fi 无法访问互联网，请选择保持连接。")
+            Text("3. 自动恢复失败时，可点上方“打开校园网门户”手动注销再登录；一直失败请核对账号、密码和运营商。")
                 .font(.footnote)
-            Text("4. iOS 限制：切到后台后系统会暂停定时循环，本应用通过系统后台刷新（时机由 iOS 决定）和回到前台时自动恢复。需要持续看护时请保持应用在前台；手动兜底可点上方“打开校园网门户”。")
+            Text("4. iOS 切到后台后会暂停定时检测，回到前台会自动恢复；需要持续看护时请保持应用在前台。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
         }

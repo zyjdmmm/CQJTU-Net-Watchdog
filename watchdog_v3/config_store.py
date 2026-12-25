@@ -29,7 +29,7 @@ ISP_CHOICES = (
     ("telecom", "电信", "@telecom"),
     ("cmcc", "移动", "@cmcc"),
     ("unicom", "联通", "@unicom"),
-    ("campus", "校园网（无后缀）", ""),
+    ("campus", "校园网", ""),
 )
 ISP_SUFFIX = {code: suffix for code, _label, suffix in ISP_CHOICES}
 ISP_LABEL = {code: label for code, label, _suffix in ISP_CHOICES}
@@ -105,10 +105,6 @@ def normalize_ssid(ssid):
     return value or DEFAULT_SSID
 
 
-def _normalize_ac(values):
-    return str(values if values is not None else "").strip()
-
-
 def is_configured(settings=None):
     cfg = settings if settings is not None else load_settings()
     return bool(str(cfg.get("account") or "").strip() and str(cfg.get("password") or ""))
@@ -132,16 +128,12 @@ def load_settings():
     isp = normalize_isp(data.get("isp"))
     network_mode = normalize_network_mode(data.get("network_mode"))
     ssid = normalize_ssid(data.get("ssid"))
-    ac_ip = _normalize_ac(data.get("ac_ip"))
-    ac_name = _normalize_ac(data.get("ac_name"))
     return {
         "account": account,
         "password": password,
         "isp": isp,
         "network_mode": network_mode,
         "ssid": ssid,
-        "ac_ip": ac_ip,
-        "ac_name": ac_name,
     }
 
 
@@ -156,8 +148,7 @@ def _write_data(data):
         os.replace(tmp, CONFIG_PATH)
 
 
-def save_settings(account, password, isp=None, network_mode=None, ssid=None,
-                  ac_ip=None, ac_name=None):
+def save_settings(account, password, isp=None, network_mode=None, ssid=None):
     account = str(account or "").strip()
     password = str(password or "")
     if not account:
@@ -171,24 +162,18 @@ def save_settings(account, password, isp=None, network_mode=None, ssid=None,
         network_mode = current.get("network_mode", DEFAULT_NETWORK_MODE)
     if ssid is None:
         ssid = current.get("ssid", DEFAULT_SSID)
-    if ac_ip is None:
-        ac_ip = current.get("ac_ip", "")
-    if ac_name is None:
-        ac_name = current.get("ac_name", "")
     data = {
         "account": account,
         "password": password,
         "isp": normalize_isp(isp),
         "network_mode": normalize_network_mode(network_mode),
         "ssid": normalize_ssid(ssid),
-        "ac_ip": _normalize_ac(ac_ip),
-        "ac_name": _normalize_ac(ac_name),
     }
     _write_data(data)
     return data
 
 
-def save_preferences(isp=None, network_mode=None, ssid=None, ac_ip=None, ac_name=None):
+def save_preferences(isp=None, network_mode=None, ssid=None):
     """Update preferences while preserving saved credentials (or empty ones)."""
     current = load_settings()
     data = {
@@ -199,8 +184,6 @@ def save_preferences(isp=None, network_mode=None, ssid=None, ac_ip=None, ac_name
         "network_mode": current.get("network_mode", DEFAULT_NETWORK_MODE)
         if network_mode is None else normalize_network_mode(network_mode),
         "ssid": current.get("ssid", DEFAULT_SSID) if ssid is None else normalize_ssid(ssid),
-        "ac_ip": current.get("ac_ip", "") if ac_ip is None else _normalize_ac(ac_ip),
-        "ac_name": current.get("ac_name", "") if ac_name is None else _normalize_ac(ac_name),
     }
     _write_data(data)
     return data

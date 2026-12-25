@@ -146,14 +146,6 @@ def main():
         watchdog.info("tray menu: open main window clicked")
         open_panel("settings")
 
-    def on_settings(icon, item):
-        watchdog.info("tray menu: settings clicked")
-        open_panel("settings")
-
-    def on_help(icon, item):
-        watchdog.info("tray menu: help clicked")
-        open_panel("help")
-
     def on_reconnect(icon, item):
         watchdog.info("tray menu: reconnect clicked")
         threading.Thread(
@@ -262,7 +254,6 @@ def main():
             enabled=False,
         ),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("设置账号密码...", on_settings),
         pystray.MenuItem("运营商", isp_menu),
         pystray.MenuItem("网络模式", network_mode_menu),
         pystray.MenuItem(
@@ -270,7 +261,6 @@ def main():
             on_toggle_startup,
             checked=lambda item: startup_manager.is_enabled(STARTUP_ID),
         ),
-        pystray.MenuItem("使用帮助", on_help),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("立即重连", on_reconnect),
         pystray.MenuItem("退出", on_exit),
@@ -321,7 +311,7 @@ def main():
                     notify(
                         icon_obj,
                         "尚未配置账号",
-                        "请右键托盘图标 → 设置账号密码，填写自己的校园网账号。",
+                        "请打开主窗口，填写自己的校园网账号。",
                     )
                 last_state = state
             if stop_event.wait(1.0):

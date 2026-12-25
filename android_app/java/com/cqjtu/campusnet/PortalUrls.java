@@ -115,8 +115,9 @@ public final class PortalUrls {
     }
 
     /**
-     * Ordered AC candidates: manual override -> dynamic portal context ->
-     * empty ("", "") for direct access -> legacy Wi-Fi AC (only when wireless).
+     * Ordered AC candidates: dynamic portal context -> empty ("", "") for
+     * direct access -> legacy Wi-Fi AC (only when wireless). Manual overrides
+     * are ignored; AC parameters are always automatic.
      * Each entry is {acIp, acName, source}.
      */
     public static List<String[]> buildAcCandidates(String manualIp, String manualName,
@@ -124,7 +125,6 @@ public final class PortalUrls {
                                                    boolean wireless) {
         List<String[]> out = new ArrayList<>();
         List<String> seen = new ArrayList<>();
-        addCandidate(out, seen, trim(manualIp), trim(manualName), "manual");
         addCandidate(out, seen, trim(dynamicIp), trim(dynamicName), "portal");
         addCandidate(out, seen, "", "", "empty");
         if (wireless) {

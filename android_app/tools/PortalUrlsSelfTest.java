@@ -79,12 +79,12 @@ public class PortalUrlsSelfTest {
         check(PortalUrls.normalizeIsp("@cmcc").equals("cmcc"), "normalize cmcc");
         check(PortalUrls.normalizeIsp("campus").equals("campus"), "normalize campus");
 
-        // AC candidate ordering: manual -> dynamic -> empty -> legacy (wireless only).
+        // AC candidate ordering: dynamic -> empty -> legacy (wireless only); manual overrides ignored.
         List<String[]> cands = PortalUrls.buildAcCandidates("1.2.3.4", "Manual_AC", dynIp, dynName, true);
-        check(cands.size() == 4, "wireless has four candidates");
-        check(cands.get(0)[2].equals("manual") && cands.get(1)[2].equals("portal")
-                && cands.get(2)[2].equals("empty") && cands.get(3)[2].equals("legacy_wifi"), "wireless order");
-        check(cands.get(3)[0].equals(PortalUrls.LEGACY_WIFI_AC_IP), "legacy last for wireless");
+        check(cands.size() == 3, "wireless has three candidates");
+        check(cands.get(0)[2].equals("portal")
+                && cands.get(1)[2].equals("empty") && cands.get(2)[2].equals("legacy_wifi"), "wireless order");
+        check(cands.get(2)[0].equals(PortalUrls.LEGACY_WIFI_AC_IP), "legacy last for wireless");
         List<String[]> wired = PortalUrls.buildAcCandidates("", "", dynIp, dynName, false);
         check(wired.size() == 2 && wired.get(0)[2].equals("portal") && wired.get(1)[2].equals("empty"), "non-wireless excludes legacy");
         List<String[]> dedup = PortalUrls.buildAcCandidates("", "", PortalUrls.LEGACY_WIFI_AC_IP, PortalUrls.LEGACY_WIFI_AC_NAME, true);

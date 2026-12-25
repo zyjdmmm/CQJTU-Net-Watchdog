@@ -686,10 +686,9 @@ def probe_portal_context(timeout=3.0):
 def build_ac_candidates(settings=None, portal_context=None, wireless=False):
     """Ordered (ac_ip, ac_name, source) candidates.
 
-    manual override -> dynamically extracted AC -> ("", "") -> legacy Wi-Fi AC
-    (legacy only when the current access is confirmed wireless).
+    AC parameters are always automatic: dynamically extracted AC -> ("", "")
+    -> legacy Wi-Fi AC (legacy only when the access is confirmed wireless).
     """
-    settings = settings or {}
     portal_context = portal_context or {}
     candidates = []
     seen = set()
@@ -701,11 +700,6 @@ def build_ac_candidates(settings=None, portal_context=None, wireless=False):
             return
         seen.add((ip, name))
         candidates.append((ip, name, source))
-
-    manual_ip = str(settings.get("ac_ip") or "").strip()
-    manual_name = str(settings.get("ac_name") or "").strip()
-    if manual_ip or manual_name:
-        add(manual_ip, manual_name, "manual")
 
     dyn_ip = str(portal_context.get("ac_ip") or "").strip()
     dyn_name = str(portal_context.get("ac_name") or "").strip()

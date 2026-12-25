@@ -53,8 +53,6 @@
     var isp = s.isp || "telecom";
     if (!["telecom", "cmcc", "unicom", "campus"].includes(isp)) isp = "telecom";
     $("isp").value = isp;
-    $("acIp").value = s.acIp || "";
-    $("acName").value = s.acName || "";
     settingsLoaded = true;
   }
 
@@ -74,11 +72,6 @@
     $("statusText").textContent = st.text || "未知";
     $("bigText").textContent = st.text || "未知";
     $("detail").textContent = st.detail || "";
-
-    $("mWifi").textContent = st.wifiConnected ? "已连接" : "未连接";
-    $("mIp").textContent = st.ip ? st.ip : "--";
-    $("mCheck").textContent = st.lastCheck || "--";
-    $("mRecover").textContent = st.lastRecover || "--";
 
     var badge = $("heroBadge");
     if (badge) {
@@ -147,8 +140,9 @@
     var account = $("account").value.trim();
     var password = $("password").value;
     var isp = $("isp").value || "telecom";
-    var acIp = $("acIp").value.trim();
-    var acName = $("acName").value.trim();
+    // AC parameters are fully automatic; never read user overrides.
+    var acIp = "";
+    var acName = "";
     var errEl = $("saveState");
     errEl.hidden = true;
     if (!account) { errEl.textContent = "账号不能为空"; errEl.hidden = false; return; }
@@ -161,8 +155,6 @@
       return;
     }
     $("isp").value = isp;
-    $("acIp").value = acIp;
-    $("acName").value = acName;
     var started = false;
     if (!status || !status.running) {
       var startRes = parseJson(bridge.startWatchdog(), {});

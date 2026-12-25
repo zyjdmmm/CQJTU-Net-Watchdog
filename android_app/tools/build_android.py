@@ -41,8 +41,8 @@ KEYSTORE = os.path.join(APP, "keystore", "campusnet.keystore")
 KS_PROPERTIES = os.path.join(APP, "keystore", "keystore.properties")
 KS_ALIAS = "campusnet"
 FINAL_NAME = "重庆交通大学网络看门狗-Android版.apk"
-VERSION_CODE = "3"
-VERSION_NAME = "2.1"
+VERSION_CODE = "4"
+VERSION_NAME = "2.2"
 
 
 def load_or_create_keystore_password():

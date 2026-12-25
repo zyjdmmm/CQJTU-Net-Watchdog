@@ -202,20 +202,19 @@ class PortalContextTests(unittest.TestCase):
         self.assertEqual(ctx["source"], "body")
 
     def test_candidates_order_wired_vs_wireless(self):
+        # Manual AC overrides are no longer accepted from user settings.
         settings = {"ac_ip": "172.30.1.2", "ac_name": "Manual_AC"}
         portal = {"ac_ip": "172.30.21.9", "ac_name": "Dynamic_AC"}
         wired = net.build_ac_candidates(settings, portal, wireless=False)
         self.assertEqual(
             [(ip, name) for ip, name, _src in wired],
             [
-                ("172.30.1.2", "Manual_AC"),
                 ("172.30.21.9", "Dynamic_AC"),
                 ("", ""),
             ],
         )
-        self.assertEqual(wired[0][2], "manual")
-        self.assertEqual(wired[1][2], "portal")
-        self.assertEqual(wired[2][2], "empty")
+        self.assertEqual(wired[0][2], "portal")
+        self.assertEqual(wired[1][2], "empty")
         # wired must never include the legacy Wi-Fi AC fallback
         self.assertNotIn((net.LEGACY_WIFI_AC_IP, net.LEGACY_WIFI_AC_NAME), [(a, b) for a, b, _ in wired])
 
@@ -223,7 +222,6 @@ class PortalContextTests(unittest.TestCase):
         self.assertEqual(
             [(ip, name) for ip, name, _src in wifi],
             [
-                ("172.30.1.2", "Manual_AC"),
                 ("172.30.21.9", "Dynamic_AC"),
                 ("", ""),
                 (net.LEGACY_WIFI_AC_IP, net.LEGACY_WIFI_AC_NAME),
@@ -334,31 +332,30 @@ class ConfigTests(unittest.TestCase):
         cfg = config_store.load_settings()
         self.assertEqual(cfg["network_mode"], "auto")
         self.assertEqual(cfg["ssid"], "cqjtu-wlan")
-        self.assertEqual(cfg["ac_ip"], "")
-        saved = config_store.save_settings(
-            "student", "secret", "cmcc", "wired", "my-ssid", "172.30.1.2", "AC_Manual"
-        )
+        self.assertNotIn("ac_ip", cfg)
+        self.assertNotIn("ac_name", cfg)
+        saved = config_store.save_settings("student", "secret", "cmcc", "wired", "my-ssid")
         self.assertEqual(saved["network_mode"], "wired")
         self.assertEqual(saved["ssid"], "my-ssid")
         loaded = config_store.load_settings()
         self.assertEqual(loaded["account"], "student")
         self.assertEqual(loaded["password"], "secret")
         self.assertEqual(loaded["isp"], "cmcc")
-        self.assertEqual(loaded["ac_ip"], "172.30.1.2")
-        self.assertEqual(loaded["ac_name"], "AC_Manual")
-        # tray preference change must preserve credentials and manual AC
+        self.assertNotIn("ac_ip", loaded)
+        self.assertNotIn("ac_name", loaded)
+        # tray preference change must preserve credentials
         pref = config_store.save_preferences(network_mode="wifi")
         self.assertEqual(pref["account"], "student")
         self.assertEqual(pref["password"], "secret")
         self.assertEqual(pref["network_mode"], "wifi")
-        self.assertEqual(pref["ac_name"], "AC_Manual")
+        self.assertNotIn("ac_ip", pref)
 
 
 class ScriptLoginFlowTests(unittest.TestCase):
     def setUp(self):
         self._old_path = config_store.CONFIG_PATH
         config_store.CONFIG_PATH = os.path.join(_TMP_DIR, "cfg_login.json")
-        config_store.save_settings("student", "secret", "cmcc", "auto", "cqjtu-wlan", "", "")
+        config_store.save_settings("student", "secret", "cmcc", "auto", "cqjtu-wlan")
         self.settings = config_store.load_settings()
         self._old_wait = sw.CANDIDATE_VERIFY_WAIT
         sw.CANDIDATE_VERIFY_WAIT = 0.03

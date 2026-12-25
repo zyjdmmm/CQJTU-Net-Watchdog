@@ -21,10 +21,10 @@ enum ISP: String, CaseIterable, Identifiable {
     /// Label shown in the operator picker, mirrors the school portal options.
     var label: String {
         switch self {
-        case .telecom: return "电信（@telecom）"
-        case .cmcc: return "移动（@cmcc）"
-        case .unicom: return "联通（@unicom）"
-        case .campus: return "校园网（无后缀）"
+        case .telecom: return "电信"
+        case .cmcc: return "移动"
+        case .unicom: return "联通"
+        case .campus: return "校园网"
         }
     }
 
@@ -222,8 +222,9 @@ struct PortalClient {
         }
     }
 
-    /// Ordered AC candidates: manual override -> dynamic portal context ->
-    /// empty (wired direct) -> legacy Wi-Fi AC (only for confirmed wireless).
+    /// Ordered AC candidates: dynamic portal context -> empty (wired direct)
+    /// -> legacy Wi-Fi AC (only for confirmed wireless). Manual overrides are
+    /// ignored; AC parameters are always automatic.
     static func buildAcCandidates(config: PortalConfig, context: PortalContext, wireless: Bool) -> [(acIp: String, acName: String, source: String)] {
         var out: [(acIp: String, acName: String, source: String)] = []
         var seen = Set<String>()
@@ -236,7 +237,6 @@ struct PortalClient {
             seen.insert(key)
             out.append((acIp: i, acName: n, source: source))
         }
-        add(config.trimmedAcIp, config.trimmedAcName, "manual")
         add(context.acIp, context.acName, "portal")
         add("", "", "empty")
         if wireless { add(legacyWifiAcIp, legacyWifiAcName, "legacy_wifi") }
