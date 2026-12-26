@@ -573,8 +573,8 @@ struct PortalClient {
     static func redact(_ url: String) -> String {
         var s = url
         let patterns: [(String, String)] = [
-            "(user_password|password|upass)=([^&]*)",
-            "(user_account)=([^&]*)"
+            ("(user_password|password|upass)=([^&]*)", "$1=***"),
+            ("(user_account)=([^&]*)", "$1=***")
         ]
         for (pattern, replacement) in patterns {
             if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
