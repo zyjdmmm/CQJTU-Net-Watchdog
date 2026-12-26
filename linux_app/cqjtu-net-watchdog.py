@@ -9,6 +9,9 @@
   cqjtu-net-watchdog status        查看运行与网络状态
   cqjtu-net-watchdog watch         终端实时状态面板（Ctrl+C 退出）
   cqjtu-net-watchdog logs -f       查看/跟踪日志
+  cqjtu-net-watchdog logs --disconnect   查看运营商主动断线日志
+  cqjtu-net-watchdog about         查看项目地址与文件位置
+  cqjtu-net-watchdog logout        手动注销（不会记入运营商断线日志）
   cqjtu-net-watchdog start|stop|restart
   cqjtu-net-watchdog reconnect     手动恢复（chkstatus -> 条件注销 -> 动态 AC 登录 -> 验证百度）
   cqjtu-net-watchdog once          执行一次检测，离线则自动恢复
@@ -37,7 +40,9 @@ from pathlib import Path
 
 APP_NAME = "重庆交通大学网络看门狗"
 EDITION = "Linux 版"
-VERSION = "2.2"
+VERSION = "2.4"
+PROJECT_URL = "https://github.com/zyjdmmm/CQJTU-Net-Watchdog"
+DISCONNECT_LOG_HEADER = "# 运营商主动断线日志（仅记录看门狗运行期间、网络链路正常但被运营商断开的时刻）\n"
 
 PORTAL_HOST = "172.19.7.17"
 PORTAL_URL = "http://172.19.7.17/"
@@ -94,6 +99,8 @@ STATE_DIR = Path(os.environ.get("CQJTU_WATCHDOG_STATE_DIR", HOME / ".local" / "s
 CONFIG_FILE = CONFIG_DIR / "settings.json"
 STATUS_FILE = STATE_DIR / "status.json"
 LOG_FILE = STATE_DIR / "watchdog.log"
+DISCONNECT_LOG_FILE = STATE_DIR / "disconnects.log"
+MANUAL_ACTION_MARKER = STATE_DIR / "manual_disconnect.json"
 LOCK_FILE = STATE_DIR / "watchdog.lock"
 BIN_FILE = HOME / ".local" / "bin" / "cqjtu-net-watchdog"
 SYSTEMD_DIR = HOME / ".config" / "systemd" / "user"
@@ -145,6 +152,19 @@ def normalize_ssid(ssid):
     return str(ssid if ssid is not None else "").strip() or DEFAULT_WIFI_SSID
 
 
+def normalize_log_disconnects(value):
+    if value is None:
+        return True
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("0", "false", "no", "off", "disabled", "禁用", "关", "关闭"):
+            return False
+        if text in ("1", "true", "yes", "on", "enabled", "启用", "开", "开启"):
+            return True
+        return True
+    return bool(value)
+
+
 def load_config():
     data = {}
     try:
@@ -160,6 +180,7 @@ def load_config():
         "isp": normalize_isp(data.get("isp")),
         "network_mode": normalize_network_mode(data.get("network_mode")),
         "ssid": normalize_ssid(data.get("ssid")),
+        "log_disconnects": normalize_log_disconnects(data.get("log_disconnects")),
     }
 
 
@@ -167,7 +188,7 @@ def config_configured(cfg):
     return bool(str(cfg.get("account") or "").strip() and str(cfg.get("password") or ""))
 
 
-def save_config(account, password, isp, network_mode=None, ssid=None):
+def save_config(account, password, isp, network_mode=None, ssid=None, log_disconnects=None):
     account = str(account or "").strip()
     password = str(password or "")
     if not account:
@@ -184,6 +205,9 @@ def save_config(account, password, isp, network_mode=None, ssid=None):
             network_mode if network_mode is not None else old.get("network_mode")
         ),
         "ssid": normalize_ssid(ssid if ssid is not None else old.get("ssid")),
+        "log_disconnects": normalize_log_disconnects(
+            old.get("log_disconnects") if log_disconnects is None else log_disconnects
+        ),
     }
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_FILE.with_suffix(".json.tmp")
@@ -194,6 +218,7 @@ def save_config(account, password, isp, network_mode=None, ssid=None):
     except Exception:
         pass
     os.replace(tmp, CONFIG_FILE)
+    return data
 
 
 def _ensure_state_dir():
@@ -219,6 +244,57 @@ def log(msg):
 
 def now_iso(ts=None):
     return datetime.fromtimestamp(ts if ts is not None else time.time()).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def log_disconnect_event(detail, when=None):
+    """Append one operator-disconnect event when the option is enabled."""
+    cfg = load_config()
+    if not cfg.get("log_disconnects", True):
+        return False
+    moment = when if when is not None else time.time()
+    line = "%s  %s\n" % (now_iso(moment), str(detail or "").strip())
+    try:
+        _ensure_state_dir()
+        if not DISCONNECT_LOG_FILE.exists():
+            DISCONNECT_LOG_FILE.write_text(DISCONNECT_LOG_HEADER, encoding="utf-8")
+        with open(DISCONNECT_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line)
+        return True
+    except Exception as exc:
+        log("disconnect event log failed: %r" % (exc,))
+        return False
+
+
+def record_operator_disconnect(link, ip, extra=""):
+    link_label = {"wired": "有线", "wifi": "无线"}.get(str(link), str(link or "未知"))
+    detail = "运营商主动断开连接（网络链路正常：%s，IP %s；看门狗检测到外网不可达）" % (
+        link_label,
+        ip or "未知",
+    )
+    if extra:
+        detail += "；" + str(extra)
+    return log_disconnect_event(detail)
+
+
+def mark_manual_disconnect(reason="logout"):
+    """Remember an explicit user logout so the daemon does not log it as operator kick."""
+    try:
+        _ensure_state_dir()
+        with open(MANUAL_ACTION_MARKER, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "reason": str(reason or "")}, f)
+        return True
+    except Exception:
+        return False
+
+
+def manual_disconnect_recent(max_age=180.0):
+    try:
+        with open(MANUAL_ACTION_MARKER, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        age = time.time() - float(data.get("ts") or 0)
+        return 0 <= age <= max_age
+    except Exception:
+        return False
 
 
 def run_cmd(args, timeout=8.0):
@@ -1024,6 +1100,21 @@ def run_daemon():
             )
             sleep_for = CHECK_INTERVAL
         else:
+            # Only an online -> offline transition while the physical link
+            # remains usable is treated as an operator-side disconnect.
+            # Physical link loss (user unplugged/turned off Wi-Fi) and explicit
+            # user logout / service stop are never recorded.
+            if last_logged_state == "online":
+                link = ctx.get("link") or "none"
+                if link in ("wired", "wifi") and ip and not manual_disconnect_recent():
+                    if record_operator_disconnect(link, ip):
+                        log("operator disconnect event recorded: link=%s ip=%s" % (link, ip))
+                    elif not cfg.get("log_disconnects", True):
+                        log("operator disconnect detected but logging is disabled: link=%s ip=%s" % (link, ip))
+                elif manual_disconnect_recent():
+                    log("offline after explicit user logout; not recorded as operator disconnect")
+                else:
+                    log("offline without usable physical link; not recorded as operator disconnect (link=%s ip=%s)" % (link, ip or "-"))
             if outage_since is None:
                 outage_since = checked_at
             runtime["outage_since"] = now_iso(outage_since)
@@ -1193,6 +1284,11 @@ def cmd_status(_args=None):
             print("  提示       systemd 服务处于 failed；可运行 logs 查看原因")
     print("  状态文件   %s" % STATUS_FILE)
     print("  日志文件   %s" % LOG_FILE)
+    print("  断线日志   %s（%s）" % (
+        "已开启" if cfg.get("log_disconnects", True) else "已关闭",
+        DISCONNECT_LOG_FILE,
+    ))
+    print("  项目地址   %s" % PROJECT_URL)
     if configured and active != "active" and not running:
         print(_c("  提示：运行 cqjtu-net-watchdog install 可安装为 systemd 用户服务并开机自启。", "gray", color))
     print()
@@ -1244,31 +1340,48 @@ def _pick_network_mode_interactive(current):
     return normalize_network_mode(raw)
 
 
+def _ask_yes_no(prompt, current=True):
+    default_text = "Y/n" if current else "y/N"
+    raw = input("%s [%s，直接回车=%s]：" % (prompt, default_text, "开启" if current else "关闭")).strip().lower()
+    if not raw:
+        return bool(current)
+    if raw in ("y", "yes", "1", "true", "on", "是", "开启", "开"):
+        return True
+    if raw in ("n", "no", "0", "false", "off", "否", "关闭", "关"):
+        return False
+    return bool(current)
+
+
 def cmd_setup(_args):
     old = load_config()
     print("配置 %s（仅保存在本机 %s，权限 600）" % (APP_NAME, CONFIG_FILE))
-    acc = input("校园网账号%s：" % ((" [%s]" % old["account"]) if old["account"] else "")).strip()
+    acc = input("校园网账号（教工号或学号）%s：" % ((" [%s]" % old["account"]) if old["account"] else "")).strip()
     if not acc:
         acc = old["account"]
     if old["password"]:
-        pwd = getpass.getpass("上网密码 [直接回车保持原密码]：")
+        pwd = getpass.getpass("上网密码（初始密码为身份证后6位）[直接回车保持原密码]：")
         if not pwd:
             pwd = old["password"]
     else:
-        pwd = getpass.getpass("上网密码：")
+        pwd = getpass.getpass("上网密码（初始密码为身份证后6位）：")
     isp = _pick_isp_interactive(old["isp"])
     network_mode = _pick_network_mode_interactive(old["network_mode"])
     ssid = old["ssid"]
     if network_mode in ("auto", "wifi"):
         raw = input("Wi-Fi 名称 SSID [直接回车=%s]：" % old["ssid"]).strip()
         ssid = normalize_ssid(raw or old["ssid"])
+    use_log = _ask_yes_no(
+        "记录运营商断线日志（仅记录运营商主动断开，不记录手动断开）",
+        old.get("log_disconnects", True),
+    )
     try:
-        save_config(acc, pwd, isp, network_mode, ssid)
+        save_config(acc, pwd, isp, network_mode, ssid, use_log)
     except ValueError as exc:
         print("保存失败：%s" % exc)
         return 1
-    print("已保存：账号 %s，运营商 %s，网络模式 %s，SSID %s。" % (
-        acc, isp_label(isp), NETWORK_MODE_LABEL.get(network_mode, network_mode), ssid))
+    print("已保存：账号 %s，运营商 %s，网络模式 %s，SSID %s，断线日志 %s。" % (
+        acc, isp_label(isp), NETWORK_MODE_LABEL.get(network_mode, network_mode), ssid,
+        "开启" if use_log else "关闭"))
     if shutil.which("systemctl") and UNIT_FILE.exists():
         rc, _out = run_cmd(["systemctl", "--user", "restart", UNIT_NAME], timeout=8.0)
         print("已重启 systemd 服务（rc=%s）。" % rc)
@@ -1378,17 +1491,17 @@ def _systemctl_action(action):
 
 
 def cmd_logs(args):
-    if not LOG_FILE.exists():
-        print("暂无日志：%s" % LOG_FILE)
+    log_file = DISCONNECT_LOG_FILE if getattr(args, "disconnect", False) else LOG_FILE
+    if not log_file.exists():
+        print("暂无日志：%s" % log_file)
         return 0
-    lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
     tail = lines[-int(args.lines):]
     for line in tail:
         print(line)
     if args.follow:
         try:
-            from collections import deque
-            with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            with open(log_file, "r", encoding="utf-8", errors="replace") as f:
                 f.seek(0, os.SEEK_END)
                 while True:
                     line = f.readline()
@@ -1398,6 +1511,15 @@ def cmd_logs(args):
                         time.sleep(0.5)
         except KeyboardInterrupt:
             pass
+    return 0
+
+
+def cmd_about(_args):
+    print("%s · %s %s" % (APP_NAME, EDITION, VERSION))
+    print("项目地址：%s" % PROJECT_URL)
+    print("配置文件：%s" % CONFIG_FILE)
+    print("状态目录：%s" % STATE_DIR)
+    print("断线日志：%s" % DISCONNECT_LOG_FILE)
     return 0
 
 
@@ -1434,6 +1556,7 @@ def cmd_logout(_args):
     if not ip:
         print("找不到可用的本机 IP 或门户 wlanuserip。")
         return 1
+    mark_manual_disconnect("cli-logout")
     ok = portal_logout(ip, portal_ctx.get("ac_ip") or "", portal_ctx.get("ac_name") or "")
     print("注销%s（ip=%s）" % ("成功" if ok else "未确认成功", ip))
     return 0 if ok else 1
@@ -1485,6 +1608,8 @@ def build_parser():
     lg = sub.add_parser("logs", help="查看日志")
     lg.add_argument("-n", "--lines", type=int, default=60, help="显示最近 N 行，默认 60")
     lg.add_argument("-f", "--follow", action="store_true", help="持续跟踪日志")
+    lg.add_argument("--disconnect", action="store_true", help="查看运营商主动断线日志")
+    sub.add_parser("about", help="查看项目地址与文件位置")
     sub.add_parser("run", help="前台运行看门狗（systemd 使用）")
     sub.add_parser("once", help="检测一次，离线则自动恢复")
     sub.add_parser("reconnect", help="立即执行一次条件注销 -> 动态 AC 登录 -> 验证百度")
@@ -1511,6 +1636,8 @@ def main(argv=None):
         return _systemctl_action(cmd)
     if cmd == "logs":
         return cmd_logs(args)
+    if cmd == "about":
+        return cmd_about(args)
     if cmd == "run":
         return run_daemon()
     if cmd == "once":

@@ -3,6 +3,7 @@ package com.cqjtu.campusnet;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -167,6 +168,7 @@ public class MainActivity extends Activity {
                 o.put("isp", s.isp);
                 o.put("acIp", s.acIp);
                 o.put("acName", s.acName);
+                o.put("log_disconnects", s.logDisconnects);
                 o.put("configured", AppConfig.isConfigured(MainActivity.this));
                 return o.toString();
             } catch (Throwable t) {
@@ -176,7 +178,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String saveSettings(String account, String password, String isp, String acIp, String acName) {
+        public String saveSettings(String account, String password, String isp, String acIp, String acName, boolean logDisconnects) {
             try {
                 String acc = account == null ? "" : account.trim();
                 String pwd = password == null ? "" : password;
@@ -185,8 +187,9 @@ public class MainActivity extends Activity {
                 String normalizedIsp = AppConfig.normalizeIsp(isp);
                 String normalizedAcIp = acIp == null ? "" : acIp.trim();
                 String normalizedAcName = acName == null ? "" : acName.trim();
-                AppConfig.save(MainActivity.this, acc, pwd, normalizedIsp, normalizedAcIp, normalizedAcName);
-                Log.i(TAG, "settings saved isp=" + normalizedIsp + " ac_ip=" + normalizedAcIp);
+                AppConfig.save(MainActivity.this, acc, pwd, normalizedIsp, normalizedAcIp, normalizedAcName, logDisconnects);
+                Log.i(TAG, "settings saved isp=" + normalizedIsp + " ac_ip=" + normalizedAcIp
+                        + " log_disconnects=" + logDisconnects);
                 return okJson();
             } catch (Throwable t) {
                 Log.e(TAG, "saveSettings failed: " + t);
@@ -218,7 +221,7 @@ public class MainActivity extends Activity {
                     batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
                 } catch (Throwable ignored) {}
                 o.put("batteryIgnored", batteryIgnored);
-                String version = "2.3";
+                String version = "2.4";
                 try {
                     PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                     if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
@@ -245,6 +248,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String stopWatchdog() {
+            AppConfig.markManualDisconnect(MainActivity.this, "stop_button");
             AppConfig.setWantRunning(MainActivity.this, false);
             if (WatchdogState.running) {
                 runOnUiThread(() -> startServiceAction(WatchdogService.ACTION_STOP));
@@ -264,6 +268,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String openPortal() {
+            // The portal is mainly used to log out / log in manually; remember
+            // this explicit user action so a following offline probe is not
+            // mistaken for an operator-initiated disconnect.
+            AppConfig.markManualDisconnect(MainActivity.this, "open_portal");
             runOnUiThread(() -> {
                 try {
                     Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(AppConfig.PORTAL_URL));
@@ -272,6 +280,50 @@ public class MainActivity extends Activity {
                 } catch (Throwable t) {
                     Log.e(TAG, "openPortal failed: " + t);
                     Toast.makeText(MainActivity.this, "无法打开浏览器", Toast.LENGTH_SHORT).show();
+                }
+            });
+            return okJson();
+        }
+
+        @JavascriptInterface
+        public String getDisconnectLog() {
+            try {
+                return DisconnectLog.readTail(MainActivity.this, 200);
+            } catch (Throwable t) {
+                Log.e(TAG, "getDisconnectLog failed: " + t);
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public String showDisconnectLog() {
+            final String text = DisconnectLog.readTail(MainActivity.this, 200);
+            runOnUiThread(() -> {
+                try {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("运营商断线日志")
+                            .setMessage(text.isEmpty() ? "暂无运营商主动断线记录" : text)
+                            .setPositiveButton("关闭", null)
+                            .show();
+                } catch (Throwable t) {
+                    Toast.makeText(MainActivity.this, text.isEmpty() ? "暂无运营商主动断线记录" : text, Toast.LENGTH_LONG).show();
+                }
+            });
+            return okJson();
+        }
+
+        @JavascriptInterface
+        public String openProject() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(AppConfig.PROJECT_URL));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Throwable t) {
+                    Log.e(TAG, "openProject failed: " + t);
+                    Toast.makeText(MainActivity.this,
+                            "无法打开浏览器，请访问 " + AppConfig.PROJECT_URL,
+                            Toast.LENGTH_LONG).show();
                 }
             });
             return okJson();

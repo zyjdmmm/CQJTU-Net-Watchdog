@@ -36,11 +36,18 @@ final class WatchdogModel: ObservableObject {
     @Published var isp: ISP
     @Published var acIp: String
     @Published var acName: String
+    @Published var logDisconnects: Bool
+    @Published var disconnectLogText: String = ""
 
     @Published var isRunning: Bool = false
 
+    static let projectURL = "https://github.com/zyjdmmm/CQJTU-Net-Watchdog"
+
     private var loopTask: Task<Void, Never>?
     private var outageAnnounced = false
+    private var wasOnline = false
+    private var outageDisconnectLogged = false
+    private var lastManualActionAt: Date?
 
     init() {
         let d = UserDefaults.standard
@@ -49,6 +56,12 @@ final class WatchdogModel: ObservableObject {
         isp = ISP.normalize(d.string(forKey: "isp") ?? "telecom")
         acIp = d.string(forKey: "ac_ip") ?? ""
         acName = d.string(forKey: "ac_name") ?? ""
+        if d.object(forKey: "log_disconnects") == nil {
+            logDisconnects = true
+        } else {
+            logDisconnects = d.bool(forKey: "log_disconnects")
+        }
+        disconnectLogText = Self.readDisconnectLog(limit: 200)
     }
 
     var isConfigured: Bool {
@@ -71,7 +84,72 @@ final class WatchdogModel: ObservableObject {
         d.set(isp.rawValue, forKey: "isp")
         d.set(acIp.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ac_ip")
         d.set(acName.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ac_name")
+        d.set(logDisconnects, forKey: "log_disconnects")
         KeychainStore.save(password, for: "password")
+    }
+
+    func noteManualPortalOpen() {
+        lastManualActionAt = Date()
+    }
+
+    func loadDisconnectLog() {
+        disconnectLogText = Self.readDisconnectLog(limit: 200)
+    }
+
+    private static var disconnectLogURL: URL {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return dir.appendingPathComponent("disconnect_events.log")
+    }
+
+    private static let disconnectLogHeader =
+        "# 运营商主动断线日志（仅记录看门狗运行期间、网络链路正常但被运营商断开的时刻）\n"
+
+    private static func readDisconnectLog(limit: Int) -> String {
+        guard let content = try? String(contentsOf: disconnectLogURL, encoding: .utf8) else {
+            return ""
+        }
+        let entries = content
+            .split(separator: "\n")
+            .map(String.init)
+            .filter {
+                let t = $0.trimmingCharacters(in: .whitespaces)
+                return !t.isEmpty && !t.hasPrefix("#")
+            }
+        return entries.suffix(max(1, limit)).joined(separator: "\n")
+    }
+
+    private static func appendDisconnectLine(_ line: String) {
+        let fm = FileManager.default
+        let url = disconnectLogURL
+        if !fm.fileExists(atPath: url.path) {
+            try? (disconnectLogHeader + line + "\n").write(to: url, atomically: true, encoding: .utf8)
+            return
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        if let data = (line + "\n").data(using: .utf8) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        }
+    }
+
+    /// Only called on an online -> offline transition while a usable Wi-Fi IP
+    /// still exists.  Explicit stop / manual portal logout within 180 s and
+    /// physical Wi-Fi loss are never recorded as operator disconnects.
+    private func recordOperatorDisconnectIfNeeded(ip: String) {
+        guard wasOnline, !outageDisconnectLogged else { return }
+        outageDisconnectLogged = true
+        wasOnline = false
+        if let t = lastManualActionAt, Date().timeIntervalSince(t) < 180 {
+            return
+        }
+        guard logDisconnects else { return }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let safeIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = "\(f.string(from: Date()))  运营商主动断开连接（Wi-Fi 仍连接，IP \(safeIP.isEmpty ? "未知" : safeIP)；看门狗检测到外网不可达）"
+        Self.appendDisconnectLine(line)
+        loadDisconnectLog()
     }
 
     func requestNotifications() async {
@@ -105,6 +183,9 @@ final class WatchdogModel: ObservableObject {
     }
 
     func stop() {
+        lastManualActionAt = Date()
+        wasOnline = false
+        outageDisconnectLogged = false
         UserDefaults.standard.set(false, forKey: "want_running")
         loopTask?.cancel()
         loopTask = nil
@@ -161,6 +242,9 @@ final class WatchdogModel: ObservableObject {
 
         if forceRecovery {
             guard !ip.isEmpty else {
+                // Physical Wi-Fi link gone: not an operator-side disconnect.
+                wasOnline = false
+                outageDisconnectLogged = false
                 state = .offline
                 detail = "未找到 Wi-Fi IP，请确认已连接 cqjtu-wlan"
                 return
@@ -193,6 +277,16 @@ final class WatchdogModel: ObservableObject {
             return
         }
 
+        if ip.isEmpty {
+            // No usable Wi-Fi IP: user disconnected Wi-Fi / left the AP.
+            wasOnline = false
+            outageDisconnectLogged = false
+        } else {
+            // Wi-Fi is still connected with an IP: an online -> offline
+            // transition is recorded as an operator-side disconnect.
+            recordOperatorDisconnectIfNeeded(ip: ip)
+        }
+
         if !outageAnnounced {
             outageAnnounced = true
             sendNotification(title: "网络已断开", body: "检测到校园网断开，正在自动重连…")
@@ -222,6 +316,8 @@ final class WatchdogModel: ObservableObject {
     private func markOnline(didRecover: Bool = false) {
         let wasOutage = outageAnnounced
         outageAnnounced = false
+        wasOnline = true
+        outageDisconnectLogged = false
         state = .online
         lastCheck = timeString()
         if didRecover || wasOutage {

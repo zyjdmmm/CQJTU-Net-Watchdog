@@ -2,6 +2,8 @@
 
 无图形界面，但状态一眼可见：命令行状态面板、实时 `watch`、systemd 用户服务、状态文件、日志，以及桌面环境下的断线/恢复弹窗。纯 Python 3 标准库，无第三方依赖。
 
+版本 `2.4`。账号提示为“教工号或学号”，密码提示为“初始密码为身份证后6位”。
+
 ## 文件
 
 - `cqjtu-net-watchdog.py`：单文件程序（复制为 `cqjtu-net-watchdog` 即可直接运行）。
@@ -10,7 +12,7 @@
 
 ```bash
 chmod +x cqjtu-net-watchdog.py
-./cqjtu-net-watchdog.py setup      # 填写账号、密码、运营商、网络模式（自动/仅限有线/仅限无线）与可选 SSID/AC 覆盖
+./cqjtu-net-watchdog.py setup      # 填写账号（教工号或学号）、密码（初始密码为身份证后6位）、运营商、网络模式（自动/仅限有线/仅限无线）、SSID 与是否记录运营商断线日志
 ./cqjtu-net-watchdog.py install    # 安装到 ~/.local/bin 并注册为 systemd 用户服务，立即启动
 cqjtu-net-watchdog status          # 查看状态（或直接输入 cqjtu-net-watchdog）
 ```
@@ -27,8 +29,11 @@ export PATH="$HOME/.local/bin:$PATH"   # 建议写进 ~/.bashrc
 | --- | --- |
 | `cqjtu-net-watchdog` / `status` | 查看服务是否正在运行、在线/恢复中/已断开、本机 IP、网络模式/当前链路、运营商、最近检测与恢复次数 |
 | `cqjtu-net-watchdog watch` | 终端实时面板，每秒刷新，Ctrl+C 退出 |
-| `cqjtu-net-watchdog setup` | 修改账号、密码、运营商、网络模式、SSID 与手动 AC 覆盖并保存到 `~/.config/cqjtu-net-watchdog/settings.json`（权限 600） |
-| `cqjtu-net-watchdog logs -f` | 查看并跟踪日志 `~/.local/state/cqjtu-net-watchdog/watchdog.log` |
+| `cqjtu-net-watchdog setup` | 修改账号（教工号或学号）、密码（初始密码为身份证后6位）、运营商、网络模式、SSID 与“记录运营商断线日志”开关并保存到 `~/.config/cqjtu-net-watchdog/settings.json`（权限 600） |
+| `cqjtu-net-watchdog logs -f` | 查看并跟踪运行日志 `~/.local/state/cqjtu-net-watchdog/watchdog.log` |
+| `cqjtu-net-watchdog logs --disconnect` | 查看运营商主动断线日志 `~/.local/state/cqjtu-net-watchdog/disconnects.log`（仅记录看门狗运行期间、链路正常时被运营商断开的时刻；手动 `logout`、`stop` 或断网不记录） |
+| `cqjtu-net-watchdog about` | 显示项目地址 `https://github.com/zyjdmmm/CQJTU-Net-Watchdog` 与配置/日志/状态目录 |
+| `cqjtu-net-watchdog logout` | 手动注销；会标记为用户主动操作，不会被记入运营商断线日志 |
 | `cqjtu-net-watchdog restart` | 重启 systemd 用户服务 |
 | `cqjtu-net-watchdog reconnect` | 立即手动执行一次：chkstatus → 条件注销 → 动态 AC 候选登录 → 验证百度 |
 | `cqjtu-net-watchdog once` | 检测一次；离线则执行恢复 |
@@ -43,6 +48,8 @@ export PATH="$HOME/.local/bin:$PATH"   # 建议写进 ~/.bashrc
 
 ## 说明
 
+- 项目地址：`https://github.com/zyjdmmm/CQJTU-Net-Watchdog`（`about` 或 `status` 可查看）。
+- 配置、日志与状态均位于用户目录（`~/.config/cqjtu-net-watchdog/` 与 `~/.local/state/cqjtu-net-watchdog/`），不会写入程序所在目录。
 - 发布包不包含任何账号密码，首次使用必须自己运行 `setup`。
 - 支持 NetworkManager 的发行版（Ubuntu / Debian / Fedora 等桌面版）可自动拉起配置的 SSID（默认 `cqjtu-wlan`，可在 `setup` 中修改）；其他网络管理方式只做门户重连并记录日志。
 - 所有门户和外网探针请求始终使用 `ProxyHandler({})` 绕过系统代理；`chkstatus` 探测不跟随重定向。

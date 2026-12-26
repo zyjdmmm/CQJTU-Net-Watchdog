@@ -22,6 +22,7 @@ public final class AppConfig {
     public static final String LOGOUT_ENDPOINT = "http://172.19.7.17:801/eportal/portal/logout";
     public static final String BAIDU_URL = "https://www.baidu.com/";
     public static final String WIFI_HINT = "cqjtu-wlan";
+    public static final String PROJECT_URL = "https://github.com/zyjdmmm/CQJTU-Net-Watchdog";
 
     private AppConfig() {}
 
@@ -31,6 +32,7 @@ public final class AppConfig {
         public String isp;
         public String acIp;
         public String acName;
+        public boolean logDisconnects;
     }
 
     public static Settings load(Context ctx) {
@@ -45,10 +47,17 @@ public final class AppConfig {
         s.acIp = acIp == null ? "" : acIp.trim();
         String acName = sp.getString("ac_name", "");
         s.acName = acName == null ? "" : acName.trim();
+        s.logDisconnects = sp.getBoolean("log_disconnects", true);
         return s;
     }
 
     public static void save(Context ctx, String account, String password, String isp, String acIp, String acName) {
+        boolean logDisconnects = load(ctx).logDisconnects;
+        save(ctx, account, password, isp, acIp, acName, logDisconnects);
+    }
+
+    public static void save(Context ctx, String account, String password, String isp,
+                            String acIp, String acName, boolean logDisconnects) {
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         SharedPreferences.Editor e = sp.edit();
         e.putString("account", account == null ? "" : account.trim());
@@ -56,8 +65,27 @@ public final class AppConfig {
         e.putString("isp", normalizeIsp(isp));
         e.putString("ac_ip", acIp == null ? "" : acIp.trim());
         e.putString("ac_name", acName == null ? "" : acName.trim());
+        e.putBoolean("log_disconnects", logDisconnects);
         e.putBoolean("configured", true);
         e.apply();
+    }
+
+    /** Remember an explicit user action (stop or manual portal logout) so the
+     *  watchdog does not record the following offline state as an operator kick. */
+    public static void markManualDisconnect(Context ctx, String reason) {
+        ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong("manual_disconnect_ts", System.currentTimeMillis())
+                .putString("manual_disconnect_reason", reason == null ? "" : reason)
+                .apply();
+    }
+
+    public static boolean manualDisconnectRecent(Context ctx, long maxAgeMs) {
+        long ts = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getLong("manual_disconnect_ts", 0L);
+        if (ts <= 0L) return false;
+        long age = System.currentTimeMillis() - ts;
+        return age >= 0L && age <= maxAgeMs;
     }
 
     public static boolean isConfigured(Context ctx) {

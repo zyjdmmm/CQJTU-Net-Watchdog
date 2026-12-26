@@ -51,10 +51,10 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = SOURCE_DIR
 RESOURCE_DIR = getattr(sys, "_MEIPASS", SOURCE_DIR)
-LOG_FILE = os.path.join(BASE_DIR, "watchdog.log")
+LOG_FILE = os.environ.get("CAMPUS_CLICK_LOG", config_store.CLICK_LOG_PATH)
 LOCK_NAME = "CampusNetClick_CQJTU_v1"
 TASK_NAME = "CampusNetClick"
-SCRIPT_GATE = os.path.join(BASE_DIR, "script_recovery.gate")
+SCRIPT_GATE = os.environ.get("CAMPUS_SCRIPT_GATE", config_store.GATE_PATH)
 SCRIPT_GATE_TTL = float(os.environ.get("CAMPUS_SCRIPT_GATE_TTL", "35"))
 
 if not getattr(sys, "frozen", False):
@@ -92,6 +92,12 @@ PYTHON_EXE = _pick_console_python()
 class Logger:
     def __init__(self, path):
         self.path = path
+        try:
+            folder = os.path.dirname(os.path.abspath(self.path))
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+        except Exception:
+            pass
         self._rotate()
 
     def _rotate(self):
@@ -507,6 +513,35 @@ def run_daemon(stop_event=None, mutex_handle=None):
                 continue
 
             if last_state is not False:
+                # Only an online -> offline transition with a usable physical
+                # link still present is an operator-side disconnect.  Physical
+                # link loss (user unplugged/turned off Wi-Fi), explicit logout
+                # and app exit are never recorded.
+                if last_state is True:
+                    link_name = ctx.get("link") or "none"
+                    ip_addr = ctx.get("ip") or ""
+                    if (
+                        link_name in ("wired", "wifi")
+                        and ip_addr
+                        and not config_store.manual_disconnect_recent()
+                    ):
+                        if config_store.record_operator_disconnect(link_name, ip_addr):
+                            info(
+                                "operator disconnect event recorded: link=%s ip=%s"
+                                % (link_name, ip_addr)
+                            )
+                        elif not config_store.disconnect_logging_enabled():
+                            info(
+                                "operator disconnect detected but logging is disabled: link=%s ip=%s"
+                                % (link_name, ip_addr)
+                            )
+                    elif config_store.manual_disconnect_recent():
+                        info("offline after explicit user logout; not recorded as operator disconnect")
+                    else:
+                        info(
+                            "offline without usable physical link; not recorded as operator disconnect "
+                            "(link=%s ip=%s)" % (link_name, ip_addr or "-")
+                        )
                 warn("network OFFLINE detected (mode=%s link=%s ip=%s)" % (mode, link, ip))
                 set_status("offline - checking")
             last_state = False

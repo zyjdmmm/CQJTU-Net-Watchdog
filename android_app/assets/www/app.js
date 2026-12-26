@@ -53,6 +53,7 @@
     var isp = s.isp || "telecom";
     if (!["telecom", "cmcc", "unicom", "campus"].includes(isp)) isp = "telecom";
     $("isp").value = isp;
+    $("log_disconnects").checked = s.log_disconnects !== false;
     settingsLoaded = true;
   }
 
@@ -142,6 +143,7 @@
     var account = $("account").value.trim();
     var password = $("password").value;
     var isp = $("isp").value || "telecom";
+    var logDisconnects = !!$("log_disconnects").checked;
     // AC parameters are fully automatic; never read user overrides.
     var acIp = "";
     var acName = "";
@@ -149,7 +151,7 @@
     errEl.hidden = true;
     if (!account) { errEl.textContent = "账号不能为空"; errEl.hidden = false; return; }
     if (!password) { errEl.textContent = "密码不能为空"; errEl.hidden = false; return; }
-    var res = parseJson(bridge.saveSettings(account, password, isp, acIp, acName), {});
+    var res = parseJson(bridge.saveSettings(account, password, isp, acIp, acName, logDisconnects), {});
     if (res.ok === false) {
       errEl.textContent = res.error || "保存失败";
       errEl.hidden = false;
@@ -209,6 +211,14 @@
         pwd.type = "password";
         this.textContent = "显示";
       }
+    });
+    $("btnLog").addEventListener("click", function () {
+      if (!bridge) return;
+      bridge.showDisconnectLog();
+    });
+    $("btnProject").addEventListener("click", function () {
+      if (!bridge) return;
+      bridge.openProject();
     });
     $("settingsForm").addEventListener("submit", saveSettings);
   }

@@ -135,6 +135,13 @@ input::placeholder { color: #a0aec0; }
 }
 .eye:hover { background: #eef4ff; color: #1d4ed8; }
 .field-note { margin-top: 7px; color: var(--muted); font-size: 12.5px; }
+.check-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.check-label { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; color: #334155; cursor: pointer; margin: 0; }
+.check-label input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--blue); margin: 0; cursor: pointer; }
+.link-btn { appearance: none; border: 0; background: transparent; color: var(--blue); font-size: 12.5px; font-family: inherit; cursor: pointer; padding: 2px 0; white-space: nowrap; }
+.link-btn:hover { text-decoration: underline; }
+.project-link { color: var(--blue); word-break: break-all; text-decoration: none; }
+.project-link:hover { text-decoration: underline; }
 .form-row { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
 .btn {
   appearance: none; border: 0; border-radius: 11px; padding: 10px 22px;
@@ -190,12 +197,12 @@ input::placeholder { color: #a0aec0; }
       <form id="settingsForm" autocomplete="off">
         <div class="field">
           <label for="account">校园网账号</label>
-          <input id="account" name="account" type="text" placeholder="学号 / 上网账号" autocomplete="username" spellcheck="false">
+          <input id="account" name="account" type="text" placeholder="教工号或学号" autocomplete="username" spellcheck="false">
         </div>
         <div class="field">
           <label for="password">密码</label>
           <div class="input-wrap">
-            <input id="password" name="password" type="password" placeholder="上网密码" autocomplete="current-password">
+            <input id="password" name="password" type="password" placeholder="初始密码为身份证后6位" autocomplete="current-password">
             <button class="eye" type="button" id="togglePwd" onclick="togglePassword()">显示</button>
           </div>
         </div>
@@ -216,6 +223,16 @@ input::placeholder { color: #a0aec0; }
             <option value="wifi">仅限无线</option>
           </select>
           <div class="field-note">默认“自动”，有线可用时不会连接 Wi-Fi。</div>
+        </div>
+        <div class="field">
+          <div class="check-row">
+            <label class="check-label" for="log_disconnects">
+              <input id="log_disconnects" name="log_disconnects" type="checkbox" checked>
+              <span>记录运营商断线日志</span>
+            </label>
+            <button class="link-btn" type="button" onclick="openDisconnectLog()">查看断线日志</button>
+          </div>
+          <div class="field-note">仅记录看门狗运行期间、网络链路正常但被运营商断开的时刻；手动断开或注销不记录。</div>
         </div>
         <div class="form-row">
           <button id="saveBtn" class="btn" type="submit">保存设置</button>
@@ -238,6 +255,15 @@ input::placeholder { color: #a0aec0; }
         <div class="help-card">
           <h3>状态与托盘</h3>
           <p>绿色在线、橙色恢复中、红色已断开、灰色启动中或未配置。右键托盘图标可切换运营商、设置开机启动、立即重连或退出。</p>
+        </div>
+        <div class="help-card">
+          <h3>断线日志</h3>
+          <p>勾选“记录运营商断线日志”后，只记录看门狗运行期间、网络链路仍然正常但被运营商主动断开的时刻；手动停止、注销或断开网络不会记录。点“查看断线日志”可直接打开本地日志文件。</p>
+        </div>
+        <div class="help-card">
+          <h3>关于项目</h3>
+          <p>项目主页：<a class="project-link" href="https://github.com/zyjdmmm/CQJTU-Net-Watchdog" onclick="openProject(); return false;">https://github.com/zyjdmmm/CQJTU-Net-Watchdog</a></p>
+          <div class="form-row" style="margin-top:10px;"><button class="link-btn" type="button" onclick="openProject()">打开 GitHub 项目主页</button></div>
         </div>
       </div>
     </section>
@@ -283,9 +309,25 @@ async function loadSettings() {
     document.getElementById('password').value = data.password || '';
     document.getElementById('isp').value = data.isp || 'telecom';
     document.getElementById('network_mode').value = data.network_mode || 'auto';
+    document.getElementById('log_disconnects').checked = data.log_disconnects !== false;
   } catch (e) {
     toast('读取设置失败', true);
   }
+}
+async function openDisconnectLog() {
+  try {
+    const res = await fetch('/api/open-disconnect-log', {method: 'POST'});
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || '打开失败');
+    toast(data.created ? '已创建断线日志文件' : '已打开断线日志');
+  } catch (e) {
+    toast(e.message || '打开失败', true);
+  }
+}
+function openProject() {
+  fetch('/api/open-project', {method: 'POST'}).catch(() => {
+    window.open('https://github.com/zyjdmmm/CQJTU-Net-Watchdog', '_blank');
+  });
 }
 async function saveSettings(ev) {
   ev.preventDefault();
@@ -293,6 +335,7 @@ async function saveSettings(ev) {
   const password = document.getElementById('password').value;
   const isp = document.getElementById('isp').value || 'telecom';
   const network_mode = document.getElementById('network_mode').value || 'auto';
+  const log_disconnects = document.getElementById('log_disconnects').checked;
   const btn = document.getElementById('saveBtn');
   if (!account || !password) { toast('请填写账号和密码', true); return; }
   btn.disabled = true;
@@ -301,7 +344,7 @@ async function saveSettings(ev) {
     const res = await fetch('/api/settings', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({account, password, isp, network_mode})
+      body: JSON.stringify({account, password, isp, network_mode, log_disconnects})
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'save failed');
@@ -349,8 +392,34 @@ window.addEventListener('DOMContentLoaded', () => {
 """
 
 
+def _open_external_url(url):
+    try:
+        if os.name == "nt":
+            os.startfile(url)  # type: ignore[attr-defined]
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
+def _open_local_path(path):
+    try:
+        if os.name == "nt":
+            os.startfile(path)  # type: ignore[attr-defined]
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(webbrowser.open("file://" + urllib.parse.quote(path)))
+    except Exception:
+        return False
+
+
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "CQJTUWatchdogPanel/2.0"
+    server_version = "CQJTUWatchdogPanel/2.4"
 
     def log_message(self, fmt, *args):
         return
@@ -392,6 +461,37 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path == "/api/open-project":
+            opened = _open_external_url(config_store.PROJECT_URL)
+            self._send(200, json.dumps({"ok": True, "opened": opened}, ensure_ascii=False))
+            return
+        if path == "/api/open-disconnect-log":
+            try:
+                if not config_store.disconnect_logging_enabled():
+                    self._send(
+                        400,
+                        json.dumps(
+                            {"ok": False, "error": "请先勾选并保存“记录运营商断线日志”"},
+                            ensure_ascii=False,
+                        ),
+                    )
+                    return
+                existed = os.path.exists(config_store.DISCONNECT_LOG_PATH)
+                log_path = config_store.ensure_disconnect_log_file()
+                opened = _open_local_path(log_path)
+                self._send(
+                    200,
+                    json.dumps(
+                        {"ok": True, "created": not existed, "opened": opened},
+                        ensure_ascii=False,
+                    ),
+                )
+            except Exception as exc:
+                self._send(
+                    500,
+                    json.dumps({"ok": False, "error": repr(exc)}, ensure_ascii=False),
+                )
+            return
         if path != "/api/settings":
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
             return
@@ -408,17 +508,20 @@ class _Handler(BaseHTTPRequestHandler):
                 data.get("password"),
                 data.get("isp"),
                 data.get("network_mode"),
+                log_disconnects=data.get("log_disconnects"),
             )
             if _LOG_FUNC is not None:
                 try:
                     raw_account = str(cfg.get("account", ""))
                     masked_account = (raw_account[:4] + "***") if len(raw_account) > 4 else "***"
                     _LOG_FUNC(
-                        "settings saved via panel: account=%s isp=%s network_mode=%s password=*** file=%s"
+                        "settings saved via panel: account=%s isp=%s network_mode=%s "
+                        "log_disconnects=%s password=*** file=%s"
                         % (
                             masked_account,
                             cfg.get("isp", ""),
                             cfg.get("network_mode", ""),
+                            cfg.get("log_disconnects"),
                             config_store.config_path(),
                         )
                     )
@@ -458,7 +561,11 @@ def _find_edge():
 def _open_window(url):
     edge = _find_edge()
     if edge:
-        profile = os.path.join(BASE_DIR, "edge_ui_profile")
+        profile = config_store.UI_PROFILE_DIR
+        try:
+            os.makedirs(profile, exist_ok=True)
+        except Exception:
+            pass
         args = [
             edge,
             "--app=" + url,

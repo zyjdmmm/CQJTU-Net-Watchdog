@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+import webbrowser
 
 import pystray
 
@@ -203,6 +204,28 @@ def main():
         except Exception as exc:
             watchdog.warn("tray menu: autostart toggle failed: %r" % (exc,))
 
+    def on_toggle_log_disconnects(icon, item):
+        try:
+            current = config_store.load_settings().get("log_disconnects", True)
+            cfg = config_store.save_preferences(log_disconnects=not current)
+            enabled = bool(cfg.get("log_disconnects"))
+            watchdog.info("tray menu: log_disconnects toggled -> %s" % enabled)
+            notify(
+                icon,
+                APP_NAME,
+                "已开启运营商断线日志。" if enabled else "已关闭运营商断线日志。",
+            )
+        except Exception as exc:
+            watchdog.warn("tray menu: log_disconnects toggle failed: %r" % (exc,))
+
+    def on_open_project(icon, item):
+        watchdog.info("tray menu: open project page clicked")
+        try:
+            webbrowser.open(config_store.PROJECT_URL)
+        except Exception as exc:
+            watchdog.warn("open project page failed: %r" % (exc,))
+            notify(icon, APP_NAME, "无法打开项目主页：\n%s" % config_store.PROJECT_URL)
+
     def on_exit(icon, item):
         watchdog.info("tray menu: exit clicked")
         stop_event.set()
@@ -261,8 +284,16 @@ def main():
             on_toggle_startup,
             checked=lambda item: startup_manager.is_enabled(STARTUP_ID),
         ),
+        pystray.MenuItem(
+            "记录运营商断线日志",
+            on_toggle_log_disconnects,
+            checked=lambda item: bool(
+                config_store.load_settings().get("log_disconnects", True)
+            ),
+        ),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("立即重连", on_reconnect),
+        pystray.MenuItem("项目地址（GitHub）", on_open_project),
         pystray.MenuItem("退出", on_exit),
     )
     base_icon = tray_visuals.load_icon(RESOURCE_DIR, (20, 92, 190, 255))

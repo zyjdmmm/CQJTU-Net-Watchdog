@@ -198,6 +198,12 @@ input::placeholder { color: #a0aec0; }
 }
 .eye:active { background: #eef4ff; color: #1d4ed8; }
 .field-note { margin-top: 6px; color: #7b8798; font-size: 11.5px; line-height: 1.6; }
+.check-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.check-label { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 700; color: #334155; cursor: pointer; }
+.check-label input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--blue); -webkit-appearance: checkbox; appearance: checkbox; }
+.link-btn { appearance: none; border: 0; background: transparent; color: var(--blue); font-size: 12.5px; font-weight: 650; font-family: inherit; padding: 4px 0; cursor: pointer; white-space: nowrap; }
+.link-btn:active { opacity: .65; }
+.project-url { color: var(--blue); font-size: 11.5px; word-break: break-all; user-select: all; }
 .advanced {
   border: 1px solid #e2eaf4; border-radius: 13px; padding: 0 13px; background: #f9fbff; margin: 2px 0 16px;
 }

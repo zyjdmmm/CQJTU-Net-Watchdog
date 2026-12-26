@@ -16,18 +16,16 @@ import urllib.request
 
 import websocket
 
+import config_store
+
 SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
-# In a PyInstaller EXE, __file__ lives in the temporary _MEIPASS directory.
-# Keep logs, Edge profile and browser evidence next to the EXE instead.
-if getattr(sys, "frozen", False):
-    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
-else:
-    BASE_DIR = SOURCE_DIR
+# Logs, Edge profile and browser evidence live in the per-user data directory,
+# never next to the EXE (so placing the EXE on the Desktop stays clean).
 RESOURCE_DIR = getattr(sys, "_MEIPASS", SOURCE_DIR)
 CDP_PORT = 9335
 EDGE_PATH = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-PROFILE_DIR = os.path.join(BASE_DIR, "edge_profile_v2")
-EVIDENCE_DIR = os.path.join(BASE_DIR, "browser_evidence")
+PROFILE_DIR = config_store.PORTAL_PROFILE_DIR
+EVIDENCE_DIR = config_store.EVIDENCE_DIR
 
 PORTAL_URL = "http://172.19.7.17/"
 PORTAL_CHKSTATUS = "http://172.19.7.17/drcom/chkstatus?callback=dr1001&v=12345&lang=zh"

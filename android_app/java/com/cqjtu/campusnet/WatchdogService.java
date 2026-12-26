@@ -56,6 +56,8 @@ public class WatchdogService extends Service {
     private volatile boolean stopping = false;
     private volatile boolean outageAlertShown = false;
     private volatile boolean lastWifiValidated = false;
+    private volatile boolean wasOnline = false;
+    private volatile boolean outageDisconnectHandled = false;
 
     @Override
     public void onCreate() {
@@ -125,6 +127,7 @@ public class WatchdogService extends Service {
 
     private void stopWatchdog() {
         stopping = true;
+        AppConfig.markManualDisconnect(this, "stop_button");
         AppConfig.setWantRunning(this, false);
         unregisterWifiCallback();
         if (executor != null) {
@@ -469,6 +472,10 @@ public class WatchdogService extends Service {
 
     private void updateState(String state, String text, String detail, boolean wifi, String ip) {
         if (stopping || !WatchdogState.running) return;
+        if ("online".equals(state)) {
+            wasOnline = true;
+            outageDisconnectHandled = false;
+        }
         WatchdogState.update(state, text, detail, wifi, ip);
         try {
             if (notificationManager != null) {
@@ -496,6 +503,27 @@ public class WatchdogService extends Service {
         }
     }
 
+    private void noteOfflineTransition(String ip) {
+        if (wasOnline && !outageDisconnectHandled) {
+            outageDisconnectHandled = true;
+            if (AppConfig.manualDisconnectRecent(this, 180000L)) {
+                Log.i(TAG, "offline after explicit user action; not recorded as operator disconnect");
+            } else if (DisconnectLog.isEnabled(this)) {
+                if (DisconnectLog.appendOperatorDisconnect(this, ip)) {
+                    Log.i(TAG, "operator disconnect event recorded ip=" + ip);
+                }
+            } else {
+                Log.i(TAG, "operator disconnect detected but logging is disabled ip=" + ip);
+            }
+        }
+        wasOnline = false;
+    }
+
+    private void resetDisconnectTracking() {
+        wasOnline = false;
+        outageDisconnectHandled = false;
+    }
+
     private void checkOnce() {
         if (stopping || !WatchdogState.running) return;
         if (!AppConfig.isConfigured(this)) {
@@ -506,6 +534,9 @@ public class WatchdogService extends Service {
         try {
             Network wifi = NetworkHelper.getWifiNetwork(connectivityManager);
             if (wifi == null) {
+                // Physical Wi-Fi link gone (user turned Wi-Fi off / left AP):
+                // never recorded as an operator-side disconnect.
+                resetDisconnectTracking();
                 updateState("offline", "未连接 Wi-Fi",
                         "请先连接校园网 Wi-Fi（" + AppConfig.WIFI_HINT + "）", false, "");
                 Log.i(TAG, "wifi not connected");
@@ -518,6 +549,9 @@ public class WatchdogService extends Service {
                 Log.i(TAG, "network ONLINE ip=" + ip);
                 return;
             }
+            // Wi-Fi is still connected with a usable IP: an online -> offline
+            // transition here is an operator-side disconnect.
+            noteOfflineTransition(ip);
             Log.i(TAG, "network OFFLINE ip=" + ip + "; starting recovery");
             updateState("recovering", "正在恢复", "检测到断线，正在恢复登录...", true, ip);
             doRecover(wifi, ip);
@@ -532,6 +566,7 @@ public class WatchdogService extends Service {
         try {
             Network wifi = NetworkHelper.getWifiNetwork(connectivityManager);
             if (wifi == null) {
+                resetDisconnectTracking();
                 updateState("offline", "未连接 Wi-Fi",
                         "请先连接校园网 Wi-Fi（" + AppConfig.WIFI_HINT + "）", false, "");
                 Log.i(TAG, "manual recovery skipped: wifi not connected");
@@ -543,6 +578,7 @@ public class WatchdogService extends Service {
                 Log.i(TAG, "manual recovery skipped: already online");
                 return;
             }
+            noteOfflineTransition(ip);
             Log.i(TAG, "manual recovery start ip=" + ip);
             updateState("recovering", "正在恢复", "手动重连：正在恢复登录...", true, ip);
             doRecover(wifi, ip);

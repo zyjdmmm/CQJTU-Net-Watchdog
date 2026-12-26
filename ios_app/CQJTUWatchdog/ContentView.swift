@@ -38,6 +38,7 @@ extension View {
 struct ContentView: View {
     @EnvironmentObject var model: WatchdogModel
     @State private var errorText = ""
+    @State private var showLogSheet = false
 
     var body: some View {
         NavigationStack {
@@ -54,6 +55,9 @@ struct ContentView: View {
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("网络看门狗")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showLogSheet) {
+                disconnectLogSheet
+            }
             .task {
                 await model.requestNotifications()
                 model.autoStartIfNeeded()
@@ -68,7 +72,7 @@ struct ContentView: View {
             Text("iOS 版 · 自动重连与账号设置")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
-            Text("版本 2.0 · 账号密码只保存在本机，密码存入系统钥匙串；发布版不包含任何人的账号密码。")
+            Text("版本 2.4 · 账号密码只保存在本机，密码存入系统钥匙串；发布版不包含任何人的账号密码。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -138,14 +142,18 @@ struct ContentView: View {
             Text("账号设置")
                 .font(.headline)
 
-            TextField("校园网账号", text: $model.account)
+            TextField("教工号或学号", text: $model.account)
                 .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.asciiCapable)
 
-            SecureField("上网密码", text: $model.password)
+            SecureField("初始密码为身份证后6位", text: $model.password)
                 .textFieldStyle(.roundedBorder)
+
+            Text("账号填教工号或学号；初始密码为身份证后6位。")
+                .font(.caption)
+                .foregroundColor(.secondary)
 
             HStack {
                 Text("运营商")
@@ -157,6 +165,21 @@ struct ContentView: View {
                 }
                 .pickerStyle(.menu)
             }
+
+            Toggle("记录运营商断线日志", isOn: $model.logDisconnects)
+
+            Button {
+                model.loadDisconnectLog()
+                showLogSheet = true
+            } label: {
+                Text("查看断线日志")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+
+            Text("仅记录看门狗运行期间、Wi-Fi 仍连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。")
+                .font(.caption)
+                .foregroundColor(.secondary)
 
             if !errorText.isEmpty {
                 Text(errorText)
@@ -210,6 +233,7 @@ struct ContentView: View {
             .controlSize(.large)
 
             Button {
+                model.noteManualPortalOpen()
                 UIApplication.shared.open(PortalClient.portalURL)
             } label: {
                 Label("打开校园网门户（手动兜底）", systemImage: "safari")
@@ -234,19 +258,53 @@ struct ContentView: View {
             Text("4. iOS 切到后台后会暂停定时检测，回到前台会自动恢复；需要持续看护时请保持应用在前台。")
                 .font(.footnote)
                 .foregroundColor(.secondary)
+            Divider()
+            Text("断线日志")
+                .font(.subheadline.bold())
+            Text("在账号设置中开启“记录运营商断线日志”后，只记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。")
+                .font(.footnote)
+            Text("关于项目")
+                .font(.subheadline.bold())
+            if let url = URL(string: WatchdogModel.projectURL) {
+                Link(destination: url) {
+                    Text(WatchdogModel.projectURL)
+                        .font(.footnote)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
         .watchdogCard()
+    }
+
+    private var disconnectLogSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(model.disconnectLogText.isEmpty ? "暂无运营商主动断线记录" : model.disconnectLogText)
+                    .font(.footnote.monospacedDigit())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            }
+            .navigationTitle("运营商断线日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { showLogSheet = false }
+                }
+            }
+        }
     }
 
     private func saveAndStart(onlySave: Bool) {
         errorText = ""
         let acc = model.account.trimmingCharacters(in: .whitespacesAndNewlines)
         if acc.isEmpty {
-            errorText = "请填写校园网账号"
+            errorText = "请填写账号（教工号或学号）"
             return
         }
         if model.password.isEmpty {
-            errorText = "请填写上网密码"
+            errorText = "请填写密码（初始密码为身份证后6位）"
             return
         }
         model.account = acc

@@ -60,8 +60,8 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
     RESOURCE_DIR = BASE_DIR
-LOG_FILE = os.environ.get("CAMPUS_SCRIPT_LOG", os.path.join(BASE_DIR, "script_watchdog.log"))
-GATE_FILE = os.environ.get("CAMPUS_SCRIPT_GATE", os.path.join(BASE_DIR, "script_recovery.gate"))
+LOG_FILE = os.environ.get("CAMPUS_SCRIPT_LOG", config_store.SCRIPT_LOG_PATH)
+GATE_FILE = os.environ.get("CAMPUS_SCRIPT_GATE", config_store.GATE_PATH)
 LOCK_NAME = "CampusNetHttp_CQJTU_v1"
 _mutex_handle = None
 _RECOVERY_LOCK = threading.Lock()
@@ -145,6 +145,12 @@ def _ascii(text):
 class Logger:
     def __init__(self, path):
         self.path = path
+        try:
+            folder = os.path.dirname(os.path.abspath(self.path))
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+        except Exception:
+            pass
         self._rotate()
 
     def _rotate(self):
@@ -294,6 +300,9 @@ def response_summary(text):
 def touch_gate():
     """Tell the rough tray watchdog: script recovery is in progress."""
     try:
+        folder = os.path.dirname(os.path.abspath(GATE_FILE))
+        if folder:
+            os.makedirs(folder, exist_ok=True)
         with open(GATE_FILE, "w", encoding="ascii") as f:
             f.write("%.3f\n" % time.time())
         return True
@@ -796,6 +805,27 @@ def run_daemon(interval, stop_event=None):
                 continue
 
             if last_state is not False:
+                # Only an online -> offline transition while the physical link
+                # stays up is treated as an operator-side disconnect.  Physical
+                # link loss (user unplugged/turned off Wi-Fi), explicit logout
+                # and daemon shutdown are never recorded.
+                if last_state is True:
+                    if link in ("wired", "wifi") and ip and not config_store.manual_disconnect_recent():
+                        recorded = config_store.record_operator_disconnect(link, ip)
+                        if recorded:
+                            info("operator disconnect event recorded: link=%s ip=%s" % (link, ip))
+                        elif not config_store.disconnect_logging_enabled():
+                            info(
+                                "operator disconnect detected but logging is disabled: link=%s ip=%s"
+                                % (link, ip)
+                            )
+                    elif config_store.manual_disconnect_recent():
+                        info("offline after explicit user logout; not recorded as operator disconnect")
+                    else:
+                        info(
+                            "offline without usable physical link; not recorded as operator disconnect "
+                            "(link=%s ip=%s)" % (link, ip or "-")
+                        )
                 warn("network OFFLINE detected (mode=%s link=%s ip=%s)" % (mode, link, ip or "-"))
             last_state = False
 
@@ -834,7 +864,8 @@ def main():
         return 0 if online else 1
     if args.logout:
         touch_gate()
-        info("manual test: script logout requested")
+        config_store.mark_manual_disconnect("cli-logout")
+        info("manual test: script logout requested (marked as user-initiated, not logged as operator disconnect)")
         return 0 if script_logout() else 1
     if args.login:
         touch_gate()

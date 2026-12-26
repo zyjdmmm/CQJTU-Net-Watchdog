@@ -94,13 +94,13 @@
           <div class="field">
             <label for="account">校园网账号</label>
             <div class="input-wrap">
-              <input id="account" name="account" type="text" placeholder="学号 / 上网账号" autocomplete="username" autocapitalize="off" spellcheck="false">
+              <input id="account" name="account" type="text" placeholder="教工号或学号" autocomplete="username" autocapitalize="off" spellcheck="false">
             </div>
           </div>
           <div class="field">
             <label for="password">密码</label>
             <div class="input-wrap">
-              <input id="password" name="password" type="password" placeholder="上网密码" autocomplete="current-password">
+              <input id="password" name="password" type="password" placeholder="初始密码为身份证后6位" autocomplete="current-password">
               <button class="eye" type="button" id="togglePwd">显示</button>
             </div>
           </div>
@@ -114,6 +114,16 @@
                 <option value="campus">校园网</option>
               </select>
             </div>
+          </div>
+          <div class="field">
+            <div class="check-row">
+              <label class="check-label" for="log_disconnects">
+                <input id="log_disconnects" name="log_disconnects" type="checkbox" checked>
+                <span>记录运营商断线日志</span>
+              </label>
+              <button class="link-btn" type="button" id="btnLog">查看断线日志</button>
+            </div>
+            <div class="field-note">仅记录看门狗运行期间、Wi-Fi 仍连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。</div>
           </div>
           <div class="form-row">
             <button id="saveBtn" class="btn primary full" type="submit">保存并启动看门狗</button>
@@ -136,6 +146,15 @@
         <div class="help-card">
           <h3>手动兜底</h3>
           <p>如果自动恢复失败，点首页的“打开门户网页”手动注销再登录；网络恢复后会自动显示“在线”。一直恢复失败时请核对账号、密码和运营商。</p>
+        </div>
+        <div class="help-card">
+          <h3>断线日志</h3>
+          <p>在账号设置中勾选“记录运营商断线日志”后，只记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。点“查看断线日志”可查看历史记录。</p>
+        </div>
+        <div class="help-card">
+          <h3>关于项目</h3>
+          <p>项目主页：<span class="project-url">https://github.com/zyjdmmm/CQJTU-Net-Watchdog</span></p>
+          <button class="link-btn" type="button" id="btnProject">打开 GitHub 项目主页</button>
         </div>
       </div>
     </section>
