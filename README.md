@@ -2,4 +2,4 @@
 
 ![界面](docs/ui.png)
 
-[**CQJTU-Net-Watchdog-v2.5-Windows-ClickTest.exe**](https://github.com/zyjdmmm/CQJTU-Net-Watchdog/releases/download/v2.5/CQJTU-Net-Watchdog-v2.5-Windows-ClickTest.exe)（这个是测试程序，不要下载）
+[**CQJTU-Net-Watchdog-v2.5-Windows-ClickTest-TEST-ONLY-DO-NOT-DOWNLOAD.exe**](https://github.com/zyjdmmm/CQJTU-Net-Watchdog/releases/download/v2.5/CQJTU-Net-Watchdog-v2.5-Windows-ClickTest-TEST-ONLY-DO-NOT-DOWNLOAD.exe)
