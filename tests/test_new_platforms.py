@@ -90,7 +90,7 @@ class MacOSSourceTests(unittest.TestCase):
         self.assertIn("codesign --force --deep --sign -", script)
         self.assertIn("CQJTU-Net-Watchdog-v${VERSION}-macOS.zip", script)
         workflow = _read(".github/workflows/build-macos.yml")
-        self.assertIn("runs-on: macos-14", workflow)
+        self.assertIn("runs-on: macos-15", workflow)
         self.assertIn("swift test", workflow)
         self.assertIn("bash macos_app/build_macos.sh", workflow)
         self.assertIn("actions/upload-artifact@v4", workflow)
