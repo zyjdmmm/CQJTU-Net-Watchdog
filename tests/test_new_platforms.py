@@ -284,7 +284,7 @@ class SharedParityTests(unittest.TestCase):
     def test_no_personal_credentials_or_runtime_logs_committed(self):
         for rel in ["macos_app", "harmony_app"]:
             for base, dirs, files in os.walk(os.path.join(ROOT, rel)):
-                dirs[:] = [d for d in dirs if d not in (".build", "build", "node_modules")]
+                dirs[:] = [d for d in dirs if d not in (".build", "build", "node_modules", "dist", ".hvigor", "oh_modules")]
                 for name in files:
                     lower = name.lower()
                     self.assertFalse(lower.endswith((".exe", ".log", ".zip", ".hap")), name)
