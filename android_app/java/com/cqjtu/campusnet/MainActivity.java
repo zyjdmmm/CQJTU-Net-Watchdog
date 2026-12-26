@@ -3,7 +3,6 @@ package com.cqjtu.campusnet;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -24,6 +23,8 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 
 import org.json.JSONObject;
+
+import java.util.Locale;
 
 /** Single-screen app hosting the local modern Web UI and bridging to the watchdog service. */
 public class MainActivity extends Activity {
@@ -221,7 +222,9 @@ public class MainActivity extends Activity {
                     batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
                 } catch (Throwable ignored) {}
                 o.put("batteryIgnored", batteryIgnored);
-                String version = "2.4";
+                o.put("backgroundLimited", WatchdogState.backgroundLimited);
+                o.put("backgroundLimitedSeconds", WatchdogState.backgroundLimitedSeconds);
+                String version = "2.5";
                 try {
                     PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                     if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
@@ -296,23 +299,6 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String showDisconnectLog() {
-            final String text = DisconnectLog.readTail(MainActivity.this, 200);
-            runOnUiThread(() -> {
-                try {
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("运营商断线日志")
-                            .setMessage(text.isEmpty() ? "暂无运营商主动断线记录" : text)
-                            .setPositiveButton("关闭", null)
-                            .show();
-                } catch (Throwable t) {
-                    Toast.makeText(MainActivity.this, text.isEmpty() ? "暂无运营商主动断线记录" : text, Toast.LENGTH_LONG).show();
-                }
-            });
-            return okJson();
-        }
-
-        @JavascriptInterface
         public String openProject() {
             runOnUiThread(() -> {
                 try {
@@ -358,6 +344,64 @@ public class MainActivity extends Activity {
                 }
             });
             return okJson();
+        }
+
+        /**
+         * Opens the vendor's background/auto-start management page. ColorOS
+         * (OPPO/OnePlus/realme) freezes foreground services 45 seconds after the
+         * screen turns off unless "允许自启动/允许关联启动/允许完全后台行为" is
+         * granted; the standard Android battery whitelist is not enough there.
+         */
+        @JavascriptInterface
+        public String openBackgroundSettings() {
+            runOnUiThread(() -> {
+                if (openOemBackgroundSettings()) return;
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName())));
+                } catch (Throwable t) {
+                    Toast.makeText(MainActivity.this, "无法打开系统设置", Toast.LENGTH_SHORT).show();
+                }
+            });
+            return okJson();
+        }
+
+        private boolean openOemBackgroundSettings() {
+            String maker = ((Build.MANUFACTURER == null ? "" : Build.MANUFACTURER) + " "
+                    + (Build.BRAND == null ? "" : Build.BRAND)).toLowerCase(Locale.US);
+            String[][] candidates;
+            if (maker.contains("oppo") || maker.contains("realme") || maker.contains("oneplus")) {
+                // ColorOS protects the battery/auto-start activities with
+                // oplus.permission.OPLUS_COMPONENT_SAFE, so third-party apps
+                // cannot deep-link them. Fall back to the public app details
+                // page where the user can open "耗电管理".
+                return false;
+            } else if (maker.contains("xiaomi") || maker.contains("redmi")) {
+                candidates = new String[][] {
+                        {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"}
+                };
+            } else if (maker.contains("huawei") || maker.contains("honor")) {
+                candidates = new String[][] {
+                        {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
+                        {"com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"}
+                };
+            } else if (maker.contains("vivo") || maker.contains("iqoo")) {
+                candidates = new String[][] {
+                        {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
+                        {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"}
+                };
+            } else {
+                return false;
+            }
+            for (String[] c : candidates) {
+                try {
+                    Intent i = new Intent().setClassName(c[0], c[1]);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    return true;
+                } catch (Throwable ignored) {}
+            }
+            return false;
         }
 
         @JavascriptInterface

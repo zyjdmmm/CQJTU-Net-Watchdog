@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Offline checks for v2.4: portable runtime paths, operator disconnect log,
-project URL entry, and account/password hints across all platforms."""
+"""Offline checks for v2.5: portable runtime paths, always-on operator disconnect
+log table, Windows auto network selection, Android background-freeze detection and
+settings guidance, project URL entry, and account/password hints across platforms."""
 import contextlib
 import importlib.util
 import io
@@ -16,7 +17,7 @@ SCRIPT_DIR = os.path.join(ROOT, "watchdog_script")
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-_TMP = tempfile.mkdtemp(prefix="cqjtu_v24_")
+_TMP = tempfile.mkdtemp(prefix="cqjtu_v25_")
 os.environ.setdefault("CAMPUS_SETTINGS_PATH", os.path.join(_TMP, "campus_settings.json"))
 os.environ.setdefault("CAMPUS_SCRIPT_LOG", os.path.join(_TMP, "script_watchdog.log"))
 
@@ -69,8 +70,9 @@ class RuntimePathTests(unittest.TestCase):
         self.assertIn("config_store.GATE_PATH", watchdog)
         self.assertIn("record_operator_disconnect", watchdog)
         tray = _read("watchdog_v3/tray_app.py")
-        self.assertIn("on_toggle_log_disconnects", tray)
         self.assertIn("on_open_project", tray)
+        self.assertNotIn("on_toggle_log_disconnects", tray)
+        self.assertNotIn("network_mode_menu", tray)
 
 
 class ConfigAndLogTests(unittest.TestCase):
@@ -90,21 +92,27 @@ class ConfigAndLogTests(unittest.TestCase):
          config_store.DISCONNECT_LOG_PATH,
          config_store.MANUAL_ACTION_MARKER) = self._saved
 
-    def test_log_option_default_and_persistence(self):
+    def test_log_default_always_on_and_table_rows(self):
         cfg = config_store.load_settings()
         self.assertTrue(cfg["log_disconnects"])
         saved = config_store.save_settings(
-            "student", "secret", "telecom", "auto", "cqjtu-wlan", False
+            "student", "secret", "telecom", "wired", "cqjtu-wlan", False
         )
-        self.assertFalse(saved["log_disconnects"])
-        self.assertFalse(config_store.load_settings()["log_disconnects"])
-        pref = config_store.save_preferences(log_disconnects=True)
-        self.assertTrue(pref["log_disconnects"])
-        self.assertEqual(pref["account"], "student")
-        self.assertEqual(pref["password"], "secret")
+        self.assertTrue(saved["log_disconnects"])
+        self.assertEqual(saved["network_mode"], "auto")
+        self.assertTrue(config_store.load_settings()["log_disconnects"])
+        # Recording is always on now, even if an old config had false.
+        self.assertTrue(config_store.record_operator_disconnect("wired", "10.20.30.40"))
+        self.assertTrue(config_store.append_disconnect_event(
+            "运营商主动断开连接（网络链路正常：无线，IP 10.0.0.14；看门狗检测到外网不可达）"
+        ))
+        rows = config_store.read_disconnect_events()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[0]["time"])
+        self.assertIn("10.0.0.14", rows[0]["detail"])
+        self.assertIn("10.20.30.40", rows[1]["detail"])
 
-    def test_operator_disconnect_log_only_when_enabled(self):
-        config_store.save_settings("student", "secret", "telecom", "auto", "cqjtu-wlan", True)
+    def test_operator_disconnect_log_contents(self):
         self.assertTrue(config_store.record_operator_disconnect("wired", "10.20.30.40"))
         with open(config_store.DISCONNECT_LOG_PATH, "r", encoding="utf-8") as f:
             text = f.read()
@@ -112,13 +120,7 @@ class ConfigAndLogTests(unittest.TestCase):
         self.assertIn("有线", text)
         self.assertIn("10.20.30.40", text)
         self.assertTrue(text.startswith("# 运营商主动断线日志"))
-
-        config_store.save_preferences(log_disconnects=False)
-        self.assertFalse(config_store.record_operator_disconnect("wifi", "10.0.0.14"))
-        with open(config_store.DISCONNECT_LOG_PATH, "r", encoding="utf-8") as f:
-            text2 = f.read()
-        self.assertEqual(text, text2)
-        self.assertFalse(config_store.append_disconnect_event("should not be written"))
+        self.assertTrue(config_store.disconnect_logging_enabled())
 
     def test_manual_disconnect_marker(self):
         self.assertFalse(config_store.manual_disconnect_recent())
@@ -133,19 +135,26 @@ class ConfigAndLogTests(unittest.TestCase):
 
 
 class WindowsUiSourceTests(unittest.TestCase):
-    def test_settings_hints_log_option_and_project_url(self):
+    def test_settings_hints_log_table_and_project_url(self):
         html = modern_ui.PAGE_HTML
         self.assertIn('placeholder="%s"' % ACCOUNT_HINT, html)
         self.assertIn('placeholder="%s"' % PASSWORD_HINT, html)
-        self.assertIn("记录运营商断线日志", html)
-        self.assertIn("查看断线日志", html)
+        self.assertNotIn("network_mode", html)
+        self.assertNotIn("网络模式", html)
+        self.assertNotIn("log_disconnects", html)
+        self.assertNotIn("open-disconnect-log", html)
+        self.assertNotIn("查看断线日志", html)
+        self.assertIn('id="tab-logs"', html)
+        self.assertIn("断线日志", html)
+        self.assertIn("logBody", html)
+        self.assertIn("/api/disconnect-log", html)
         self.assertIn(PROJECT_URL, html)
-        self.assertIn("/api/open-disconnect-log", html)
-        self.assertIn("/api/open-project", html)
 
     def test_v3_ui_matches_formal_ui(self):
         self.assertEqual(_read("watchdog_script/modern_ui.py"), _read("watchdog_v3/modern_ui.py"))
         self.assertEqual(_read("watchdog_script/config_store.py"), _read("watchdog_v3/config_store.py"))
+        self.assertIn('server_version = "CQJTUWatchdogPanel/2.5"',
+                      _read("watchdog_script/modern_ui.py"))
 
     def test_login_logout_marks_manual_and_daemon_guards(self):
         sw_src = _read("watchdog_script/script_watchdog.py")
@@ -153,7 +162,8 @@ class WindowsUiSourceTests(unittest.TestCase):
         self.assertIn("record_operator_disconnect(link, ip)", sw_src)
         self.assertIn('link in ("wired", "wifi")', sw_src)
         tray_src = _read("watchdog_script/script_tray.py")
-        self.assertIn("记录运营商断线日志", tray_src)
+        self.assertNotIn("记录运营商断线日志", tray_src)
+        self.assertNotIn("网络模式", tray_src)
         self.assertIn("项目地址（GitHub）", tray_src)
 
 
@@ -181,7 +191,7 @@ class LinuxCliTests(unittest.TestCase):
         rc, out = self.run_cli("about")
         self.assertEqual(rc, 0, out)
         self.assertIn(PROJECT_URL, out)
-        self.assertIn("2.4", out)
+        self.assertIn("2.5", out)
         rc, out = self.run_cli("--help")
         self.assertEqual(rc, 0, out)
         self.assertIn("about", out)
@@ -198,12 +208,12 @@ class LinuxCliTests(unittest.TestCase):
             os.environ[k] = self.env[k]
         try:
             spec.loader.exec_module(mod)
-            self.assertEqual(mod.VERSION, "2.4")
+            self.assertEqual(mod.VERSION, "2.5")
             self.assertTrue(mod.load_config()["log_disconnects"])
+            # Logging is always on; old "false" configs are normalized to true.
             cfg = mod.save_config("student", "secret", "telecom", "auto", "cqjtu-wlan", False)
-            self.assertFalse(cfg["log_disconnects"])
-            self.assertFalse(mod.record_operator_disconnect("wired", "10.20.30.40"))
-            cfg = mod.save_config("student", "secret", "telecom", "auto", "cqjtu-wlan", True)
+            self.assertTrue(cfg["log_disconnects"])
+            self.assertTrue(mod.record_operator_disconnect("wired", "10.20.30.40"))
             self.assertTrue(mod.record_operator_disconnect("wifi", "10.0.0.14"))
             text = mod.DISCONNECT_LOG_FILE.read_text(encoding="utf-8")
             self.assertIn("运营商主动断开连接", text)
@@ -223,46 +233,89 @@ class LinuxCliTests(unittest.TestCase):
 
 
 class AndroidIosSourceTests(unittest.TestCase):
-    def test_android_hints_log_option_and_project(self):
+    def test_android_hints_log_table_and_project(self):
         html = _read("android_app/assets/www/index.html")
         js = _read("android_app/assets/www/app.js")
         self.assertIn('placeholder="%s"' % ACCOUNT_HINT, html)
         self.assertIn('placeholder="%s"' % PASSWORD_HINT, html)
-        self.assertIn("记录运营商断线日志", html)
+        self.assertNotIn("log_disconnects", html)
+        self.assertNotIn("btnLog", html)
+        self.assertIn('id="tab-logs"', html)
+        self.assertIn("logBody", html)
+        self.assertIn("断线日志", html)
         self.assertIn(PROJECT_URL, html)
-        self.assertIn("btnLog", html)
         self.assertIn("btnProject", html)
-        self.assertIn("logDisconnects", js)
-        self.assertIn("showDisconnectLog", js)
+        self.assertNotIn("btnLog", js)
+        self.assertNotIn("showDisconnectLog", js)
+        self.assertIn("getDisconnectLog", js)
         self.assertIn("openProject", js)
         main = _read("android_app/java/com/cqjtu/campusnet/MainActivity.java")
-        self.assertIn("showDisconnectLog", main)
+        self.assertIn("getDisconnectLog", main)
+        self.assertNotIn("showDisconnectLog", main)
         self.assertIn("openProject", main)
         self.assertIn("markManualDisconnect", main)
         service = _read("android_app/java/com/cqjtu/campusnet/WatchdogService.java")
         self.assertIn("appendOperatorDisconnect", service)
         self.assertIn("noteOfflineTransition", service)
         self.assertIn("resetDisconnectTracking", service)
+        self.assertIn("setBackgroundLimited", service)
+        self.assertIn("clearBackgroundLimited", service)
+        self.assertIn("scheduled check delayed", service)
+        self.assertNotIn("debugForceOffline", service)
+        self.assertNotIn("DEBUG_OFFLINE", service)
+        state = _read("android_app/java/com/cqjtu/campusnet/WatchdogState.java")
+        self.assertIn("backgroundLimited", state)
+        self.assertIn("backgroundLimitedSeconds", state)
+        css = _read("android_app/assets/www/app.css")
+        self.assertIn(".log-table", css)
+        # UI exposes the background-freeze status/guide and OPPO ColorOS steps.
+        self.assertIn('id="bgTag"', html)
+        self.assertIn('id="btnBackground"', html)
+        self.assertIn("允许完全后台行为", html)
+        self.assertIn("允许自启动", html)
+        self.assertIn("bgHint", js)
+        self.assertIn("backgroundLimited", js)
+        self.assertIn("btnBackground", js)
+        self.assertIn("openBackgroundSettings", js)
+        self.assertIn("backgroundLimited", main)
+        self.assertIn("openBackgroundSettings", main)
+        self.assertIn("openOemBackgroundSettings", main)
+        self.assertIn("OPLUS_COMPONENT_SAFE", main)
+        self.assertIn("耗电管理", main)
         self.assertTrue(os.path.exists(os.path.join(
             ROOT, "android_app", "java", "com", "cqjtu", "campusnet", "DisconnectLog.java")))
+        self.assertFalse(os.path.exists(os.path.join(
+            ROOT, "android_app", "java", "com", "cqjtu", "campusnet", "DebugReceiver.java")))
         manifest = _read("android_app/AndroidManifest.xml")
-        self.assertIn('android:versionName="2.4"', manifest)
-        self.assertIn('android:versionCode="6"', manifest)
+        self.assertIn('android:versionName="2.5"', manifest)
+        self.assertIn('android:versionCode="7"', manifest)
+        self.assertNotIn("DebugReceiver", manifest)
+        self.assertIn('VERSION_NAME = "2.5"', _read("android_app/tools/build_android.py"))
+        self.assertIn('VERSION_CODE = "7"', _read("android_app/tools/build_android.py"))
+        self.assertIn('默认始终记录', _read("android_app/README.md"))
 
-    def test_ios_hints_log_option_and_project(self):
+    def test_ios_hints_log_table_and_project(self):
         view = _read("ios_app/CQJTUWatchdog/ContentView.swift")
         model = _read("ios_app/CQJTUWatchdog/WatchdogModel.swift")
         self.assertIn('TextField("%s"' % ACCOUNT_HINT, view)
         self.assertIn('SecureField("%s"' % PASSWORD_HINT, view)
-        self.assertIn("记录运营商断线日志", view)
+        self.assertNotIn('Toggle("记录运营商断线日志"', view)
         self.assertIn("查看断线日志", view)
         self.assertIn("WatchdogModel.projectURL", view)
         self.assertIn(PROJECT_URL, model)
         self.assertIn("recordOperatorDisconnectIfNeeded", model)
-        self.assertIn("logDisconnects", model)
+        self.assertIn("logDisconnects = true", model)
         self.assertIn("noteManualPortalOpen", view)
-        self.assertIn('MARKETING_VERSION: "2.4"', _read("ios_app/project.yml"))
-        self.assertIn("<string>2.4</string>", _read("ios_app/CQJTUWatchdog/Info.plist"))
+        self.assertIn("版本 2.5", view)
+        self.assertIn('MARKETING_VERSION: "2.5"', _read("ios_app/project.yml"))
+        self.assertIn('CURRENT_PROJECT_VERSION: "7"', _read("ios_app/project.yml"))
+        self.assertIn("<string>2.5</string>", _read("ios_app/CQJTUWatchdog/Info.plist"))
+        self.assertIn("<key>CFBundleVersion</key>\n    <string>7</string>",
+                      _read("ios_app/CQJTUWatchdog/Info.plist"))
+        self.assertIn("CURRENT_PROJECT_VERSION = 7;",
+                      _read("ios_app/CQJTUWatchdog.xcodeproj/project.pbxproj"))
+        self.assertIn("MARKETING_VERSION = 2.5;",
+                      _read("ios_app/CQJTUWatchdog.xcodeproj/project.pbxproj"))
 
 
 if __name__ == "__main__":

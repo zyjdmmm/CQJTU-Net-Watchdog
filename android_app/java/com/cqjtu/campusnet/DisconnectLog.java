@@ -16,7 +16,7 @@ import java.util.Locale;
 
 /**
  * Operator-initiated disconnect event log stored in app-private files.
- * Only recorded when enabled, on an online -> offline transition while Wi-Fi
+ * Always enabled: only recorded on an online -> offline transition while Wi-Fi
  * is still connected, and never after an explicit user stop/logout or Wi-Fi
  * disconnect.  No credentials or network identifiers are written here.
  */
@@ -33,7 +33,7 @@ public final class DisconnectLog {
     }
 
     public static boolean isEnabled(Context ctx) {
-        return AppConfig.load(ctx).logDisconnects;
+        return true;
     }
 
     private static void ensureHeader(Context ctx) {
@@ -62,7 +62,6 @@ public final class DisconnectLog {
     }
 
     public static boolean appendOperatorDisconnect(Context ctx, String ip) {
-        if (!isEnabled(ctx)) return false;
         String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(new Date());
         String safeIp = (ip == null || ip.trim().isEmpty()) ? "未知" : ip.trim();
         String line = ts + "  运营商主动断开连接（Wi-Fi 仍连接，IP " + safeIp

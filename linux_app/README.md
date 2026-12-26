@@ -2,7 +2,7 @@
 
 无图形界面，但状态一眼可见：命令行状态面板、实时 `watch`、systemd 用户服务、状态文件、日志，以及桌面环境下的断线/恢复弹窗。纯 Python 3 标准库，无第三方依赖。
 
-版本 `2.4`。账号提示为“教工号或学号”，密码提示为“初始密码为身份证后6位”。
+版本 `2.5`。账号提示为“教工号或学号”，密码提示为“初始密码为身份证后6位”。
 
 ## 文件
 
@@ -12,7 +12,7 @@
 
 ```bash
 chmod +x cqjtu-net-watchdog.py
-./cqjtu-net-watchdog.py setup      # 填写账号（教工号或学号）、密码（初始密码为身份证后6位）、运营商、网络模式（自动/仅限有线/仅限无线）、SSID 与是否记录运营商断线日志
+./cqjtu-net-watchdog.py setup      # 填写账号（教工号或学号）、密码（初始密码为身份证后6位）、运营商、网络模式与 SSID（断线日志默认始终记录）
 ./cqjtu-net-watchdog.py install    # 安装到 ~/.local/bin 并注册为 systemd 用户服务，立即启动
 cqjtu-net-watchdog status          # 查看状态（或直接输入 cqjtu-net-watchdog）
 ```
@@ -29,7 +29,7 @@ export PATH="$HOME/.local/bin:$PATH"   # 建议写进 ~/.bashrc
 | --- | --- |
 | `cqjtu-net-watchdog` / `status` | 查看服务是否正在运行、在线/恢复中/已断开、本机 IP、网络模式/当前链路、运营商、最近检测与恢复次数 |
 | `cqjtu-net-watchdog watch` | 终端实时面板，每秒刷新，Ctrl+C 退出 |
-| `cqjtu-net-watchdog setup` | 修改账号（教工号或学号）、密码（初始密码为身份证后6位）、运营商、网络模式、SSID 与“记录运营商断线日志”开关并保存到 `~/.config/cqjtu-net-watchdog/settings.json`（权限 600） |
+| `cqjtu-net-watchdog setup` | 修改账号（教工号或学号）、密码（初始密码为身份证后6位）、运营商、网络模式与 SSID 并保存到 `~/.config/cqjtu-net-watchdog/settings.json`（权限 600）；断线日志默认始终记录，无需开启 |
 | `cqjtu-net-watchdog logs -f` | 查看并跟踪运行日志 `~/.local/state/cqjtu-net-watchdog/watchdog.log` |
 | `cqjtu-net-watchdog logs --disconnect` | 查看运营商主动断线日志 `~/.local/state/cqjtu-net-watchdog/disconnects.log`（仅记录看门狗运行期间、链路正常时被运营商断开的时刻；手动 `logout`、`stop` 或断网不记录） |
 | `cqjtu-net-watchdog about` | 显示项目地址 `https://github.com/zyjdmmm/CQJTU-Net-Watchdog` 与配置/日志/状态目录 |

@@ -56,11 +56,7 @@ final class WatchdogModel: ObservableObject {
         isp = ISP.normalize(d.string(forKey: "isp") ?? "telecom")
         acIp = d.string(forKey: "ac_ip") ?? ""
         acName = d.string(forKey: "ac_name") ?? ""
-        if d.object(forKey: "log_disconnects") == nil {
-            logDisconnects = true
-        } else {
-            logDisconnects = d.bool(forKey: "log_disconnects")
-        }
+        logDisconnects = true
         disconnectLogText = Self.readDisconnectLog(limit: 200)
     }
 
@@ -84,7 +80,7 @@ final class WatchdogModel: ObservableObject {
         d.set(isp.rawValue, forKey: "isp")
         d.set(acIp.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ac_ip")
         d.set(acName.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ac_name")
-        d.set(logDisconnects, forKey: "log_disconnects")
+        d.set(true, forKey: "log_disconnects")
         KeychainStore.save(password, for: "password")
     }
 
@@ -143,7 +139,6 @@ final class WatchdogModel: ObservableObject {
         if let t = lastManualActionAt, Date().timeIntervalSince(t) < 180 {
             return
         }
-        guard logDisconnects else { return }
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let safeIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)

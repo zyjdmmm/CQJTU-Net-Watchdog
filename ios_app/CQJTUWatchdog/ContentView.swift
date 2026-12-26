@@ -72,7 +72,7 @@ struct ContentView: View {
             Text("iOS 版 · 自动重连与账号设置")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
-            Text("版本 2.4 · 账号密码只保存在本机，密码存入系统钥匙串；发布版不包含任何人的账号密码。")
+            Text("版本 2.5 · 账号密码只保存在本机，密码存入系统钥匙串；发布版不包含任何人的账号密码。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -166,8 +166,6 @@ struct ContentView: View {
                 .pickerStyle(.menu)
             }
 
-            Toggle("记录运营商断线日志", isOn: $model.logDisconnects)
-
             Button {
                 model.loadDisconnectLog()
                 showLogSheet = true
@@ -177,7 +175,7 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
 
-            Text("仅记录看门狗运行期间、Wi-Fi 仍连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。")
+            Text("断线日志默认自动记录：仅记录看门狗运行期间、Wi-Fi 仍连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
@@ -261,7 +259,7 @@ struct ContentView: View {
             Divider()
             Text("断线日志")
                 .font(.subheadline.bold())
-            Text("在账号设置中开启“记录运营商断线日志”后，只记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。")
+            Text("断线日志默认自动记录，无需手动开启：只记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。")
                 .font(.footnote)
             Text("关于项目")
                 .font(.subheadline.bold())

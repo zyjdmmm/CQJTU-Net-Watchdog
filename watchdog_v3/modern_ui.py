@@ -156,6 +156,13 @@ input::placeholder { color: #a0aec0; }
 .help-card { border: 1px solid #e5edf7; border-radius: 14px; padding: 16px 18px; background: #fbfdff; }
 .help-card h3 { margin: 0 0 6px; font-size: 14px; color: #1e3a8a; }
 .help-card p { margin: 0; color: #475569; font-size: 13px; line-height: 1.75; }
+.log-table-wrap { max-height: 400px; overflow: auto; border: 1px solid #e5edf7; border-radius: 14px; background: #fbfdff; }
+.log-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.log-table th, .log-table td { text-align: left; padding: 11px 14px; border-bottom: 1px solid #eaf0f8; vertical-align: top; }
+.log-table th { position: sticky; top: 0; background: #f1f6fd; color: #334155; font-weight: 650; z-index: 1; }
+.log-table tr:last-child td { border-bottom: 0; }
+.log-table td.log-time { white-space: nowrap; color: #475569; font-variant-numeric: tabular-nums; width: 170px; }
+.log-table td.log-empty { text-align: center; color: var(--muted); padding: 28px 14px; }
 .toast {
   position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px);
   background: #0f172a; color: #fff; padding: 11px 18px; border-radius: 12px;
@@ -188,6 +195,7 @@ input::placeholder { color: #a0aec0; }
   <div class="card">
     <div class="tabs" role="tablist">
       <button id="tab-settings" class="tab active" type="button" onclick="showTab('settings')">账号设置</button>
+      <button id="tab-logs" class="tab" type="button" onclick="showTab('logs')">断线日志</button>
       <button id="tab-help" class="tab" type="button" onclick="showTab('help')">使用帮助</button>
     </div>
 
@@ -215,25 +223,6 @@ input::placeholder { color: #a0aec0; }
             <option value="campus">校园网</option>
           </select>
         </div>
-        <div class="field">
-          <label for="network_mode">网络模式</label>
-          <select id="network_mode" name="network_mode">
-            <option value="auto">自动（有线优先）</option>
-            <option value="wired">仅限有线</option>
-            <option value="wifi">仅限无线</option>
-          </select>
-          <div class="field-note">默认“自动”，有线可用时不会连接 Wi-Fi。</div>
-        </div>
-        <div class="field">
-          <div class="check-row">
-            <label class="check-label" for="log_disconnects">
-              <input id="log_disconnects" name="log_disconnects" type="checkbox" checked>
-              <span>记录运营商断线日志</span>
-            </label>
-            <button class="link-btn" type="button" onclick="openDisconnectLog()">查看断线日志</button>
-          </div>
-          <div class="field-note">仅记录看门狗运行期间、网络链路正常但被运营商断开的时刻；手动断开或注销不记录。</div>
-        </div>
         <div class="form-row">
           <button id="saveBtn" class="btn" type="submit">保存设置</button>
           <span id="saveState" class="field-note" style="margin:0;"></span>
@@ -241,16 +230,23 @@ input::placeholder { color: #a0aec0; }
       </form>
     </section>
 
+    <section id="pane-logs" class="pane" hidden>
+      <h2>断线日志</h2>
+      <p class="hint">默认自动记录。仅记录看门狗运行期间、网络链路正常但被运营商主动断开的时刻；手动停止、注销或断开网络不记录。</p>
+      <div class="log-table-wrap">
+        <table class="log-table">
+          <thead><tr><th>时间</th><th>断线详情</th></tr></thead>
+          <tbody id="logBody"><tr><td colspan="2" class="log-empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <section id="pane-help" class="pane" hidden>
       <h2>使用帮助</h2>
       <div class="help-list">
         <div class="help-card">
           <h3>自动重连</h3>
-          <p>填好账号、密码并选择运营商后点击保存。看门狗会持续检测网络，断线时自动重连；断线和恢复都会在右下角弹出通知。</p>
-        </div>
-        <div class="help-card">
-          <h3>网络模式</h3>
-          <p>默认“自动（有线优先）”：有线可用时直接使用有线，不会强制连接 Wi-Fi。只用有线或只用无线时再切换。</p>
+          <p>填好账号、密码并选择运营商后点击保存。看门狗会自动识别当前连接的是有线还是无线网络，断线时自动重连；断线和恢复都会在右下角弹出通知。</p>
         </div>
         <div class="help-card">
           <h3>状态与托盘</h3>
@@ -258,7 +254,7 @@ input::placeholder { color: #a0aec0; }
         </div>
         <div class="help-card">
           <h3>断线日志</h3>
-          <p>勾选“记录运营商断线日志”后，只记录看门狗运行期间、网络链路仍然正常但被运营商主动断开的时刻；手动停止、注销或断开网络不会记录。点“查看断线日志”可直接打开本地日志文件。</p>
+          <p>断线日志默认自动记录，无需手动开启。点击“断线日志”标签可查看历史记录：只记录看门狗运行期间、网络链路仍然正常但被运营商主动断开的时刻；手动停止、注销或断开网络不会记录。</p>
         </div>
         <div class="help-card">
           <h3>关于项目</h3>
@@ -274,19 +270,25 @@ input::placeholder { color: #a0aec0; }
 <script>
 let currentTab = 'settings';
 function showTab(name) {
-  currentTab = name === 'help' ? 'help' : 'settings';
-  document.title = currentTab === 'help'
-    ? '重庆交通大学网络看门狗 · 使用帮助'
-    : '重庆交通大学网络看门狗 · 设置与帮助';
+  currentTab = (name === 'help' || name === 'logs') ? name : 'settings';
+  const titles = {
+    settings: '重庆交通大学网络看门狗 · 设置与帮助',
+    logs: '重庆交通大学网络看门狗 · 断线日志',
+    help: '重庆交通大学网络看门狗 · 使用帮助'
+  };
+  document.title = titles[currentTab];
   document.getElementById('pane-settings').hidden = currentTab !== 'settings';
+  document.getElementById('pane-logs').hidden = currentTab !== 'logs';
   document.getElementById('pane-help').hidden = currentTab !== 'help';
   document.getElementById('tab-settings').classList.toggle('active', currentTab === 'settings');
+  document.getElementById('tab-logs').classList.toggle('active', currentTab === 'logs');
   document.getElementById('tab-help').classList.toggle('active', currentTab === 'help');
   try {
     const url = new URL(window.location.href);
-    if (currentTab === 'help') url.searchParams.set('tab', 'help'); else url.searchParams.delete('tab');
+    if (currentTab === 'settings') url.searchParams.delete('tab'); else url.searchParams.set('tab', currentTab);
     window.history.replaceState({}, '', url);
   } catch (e) {}
+  if (currentTab === 'logs') loadDisconnectLogs();
 }
 function toast(msg, isError) {
   const el = document.getElementById('toast');
@@ -308,20 +310,51 @@ async function loadSettings() {
     document.getElementById('account').value = data.account || '';
     document.getElementById('password').value = data.password || '';
     document.getElementById('isp').value = data.isp || 'telecom';
-    document.getElementById('network_mode').value = data.network_mode || 'auto';
-    document.getElementById('log_disconnects').checked = data.log_disconnects !== false;
   } catch (e) {
     toast('读取设置失败', true);
   }
 }
-async function openDisconnectLog() {
+function renderDisconnectLogs(entries) {
+  const body = document.getElementById('logBody');
+  body.textContent = '';
+  if (!entries || !entries.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 2;
+    td.className = 'log-empty';
+    td.textContent = '暂无运营商主动断线记录';
+    tr.appendChild(td);
+    body.appendChild(tr);
+    return;
+  }
+  entries.forEach(item => {
+    const tr = document.createElement('tr');
+    const timeTd = document.createElement('td');
+    timeTd.className = 'log-time';
+    timeTd.textContent = item.time || '--';
+    const detailTd = document.createElement('td');
+    detailTd.textContent = item.detail || '';
+    tr.appendChild(timeTd);
+    tr.appendChild(detailTd);
+    body.appendChild(tr);
+  });
+}
+async function loadDisconnectLogs() {
   try {
-    const res = await fetch('/api/open-disconnect-log', {method: 'POST'});
+    const res = await fetch('/api/disconnect-log', {cache: 'no-store'});
     const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.error || '打开失败');
-    toast(data.created ? '已创建断线日志文件' : '已打开断线日志');
+    if (!res.ok || data.ok === false) throw new Error(data.error || '读取失败');
+    renderDisconnectLogs(data.entries || []);
   } catch (e) {
-    toast(e.message || '打开失败', true);
+    const body = document.getElementById('logBody');
+    body.textContent = '';
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 2;
+    td.className = 'log-empty';
+    td.textContent = '读取断线日志失败';
+    tr.appendChild(td);
+    body.appendChild(tr);
   }
 }
 function openProject() {
@@ -334,8 +367,6 @@ async function saveSettings(ev) {
   const account = document.getElementById('account').value.trim();
   const password = document.getElementById('password').value;
   const isp = document.getElementById('isp').value || 'telecom';
-  const network_mode = document.getElementById('network_mode').value || 'auto';
-  const log_disconnects = document.getElementById('log_disconnects').checked;
   const btn = document.getElementById('saveBtn');
   if (!account || !password) { toast('请填写账号和密码', true); return; }
   btn.disabled = true;
@@ -344,7 +375,7 @@ async function saveSettings(ev) {
     const res = await fetch('/api/settings', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({account, password, isp, network_mode, log_disconnects})
+      body: JSON.stringify({account, password, isp})
     });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'save failed');
@@ -380,10 +411,14 @@ async function refreshStatus() {
 }
 window.addEventListener('DOMContentLoaded', () => {
   const params = new URLSearchParams(window.location.search);
-  showTab(params.get('tab') === 'help' ? 'help' : 'settings');
+  const requestedTab = params.get('tab');
+  showTab(requestedTab === 'help' ? 'help' : (requestedTab === 'logs' ? 'logs' : 'settings'));
   loadSettings();
   refreshStatus();
-  setInterval(refreshStatus, 4000);
+  setInterval(() => {
+    refreshStatus();
+    if (currentTab === 'logs') loadDisconnectLogs();
+  }, 4000);
   document.getElementById('settingsForm').addEventListener('submit', saveSettings);
 });
 </script>
@@ -419,7 +454,7 @@ def _open_local_path(path):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "CQJTUWatchdogPanel/2.4"
+    server_version = "CQJTUWatchdogPanel/2.5"
 
     def log_message(self, fmt, *args):
         return
@@ -457,6 +492,13 @@ class _Handler(BaseHTTPRequestHandler):
                 status = "unknown"
             self._send(200, json.dumps({"status": status}, ensure_ascii=False))
             return
+        if path == "/api/disconnect-log":
+            entries = config_store.read_disconnect_events(500)
+            self._send(
+                200,
+                json.dumps({"ok": True, "entries": entries}, ensure_ascii=False),
+            )
+            return
         self._send(404, json.dumps({"ok": False, "error": "not found"}))
 
     def do_POST(self):
@@ -464,33 +506,6 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/open-project":
             opened = _open_external_url(config_store.PROJECT_URL)
             self._send(200, json.dumps({"ok": True, "opened": opened}, ensure_ascii=False))
-            return
-        if path == "/api/open-disconnect-log":
-            try:
-                if not config_store.disconnect_logging_enabled():
-                    self._send(
-                        400,
-                        json.dumps(
-                            {"ok": False, "error": "请先勾选并保存“记录运营商断线日志”"},
-                            ensure_ascii=False,
-                        ),
-                    )
-                    return
-                existed = os.path.exists(config_store.DISCONNECT_LOG_PATH)
-                log_path = config_store.ensure_disconnect_log_file()
-                opened = _open_local_path(log_path)
-                self._send(
-                    200,
-                    json.dumps(
-                        {"ok": True, "created": not existed, "opened": opened},
-                        ensure_ascii=False,
-                    ),
-                )
-            except Exception as exc:
-                self._send(
-                    500,
-                    json.dumps({"ok": False, "error": repr(exc)}, ensure_ascii=False),
-                )
             return
         if path != "/api/settings":
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
@@ -507,21 +522,16 @@ class _Handler(BaseHTTPRequestHandler):
                 data.get("account"),
                 data.get("password"),
                 data.get("isp"),
-                data.get("network_mode"),
-                log_disconnects=data.get("log_disconnects"),
             )
             if _LOG_FUNC is not None:
                 try:
                     raw_account = str(cfg.get("account", ""))
                     masked_account = (raw_account[:4] + "***") if len(raw_account) > 4 else "***"
                     _LOG_FUNC(
-                        "settings saved via panel: account=%s isp=%s network_mode=%s "
-                        "log_disconnects=%s password=*** file=%s"
+                        "settings saved via panel: account=%s isp=%s password=*** file=%s"
                         % (
                             masked_account,
                             cfg.get("isp", ""),
-                            cfg.get("network_mode", ""),
-                            cfg.get("log_disconnects"),
                             config_store.config_path(),
                         )
                     )
@@ -626,9 +636,11 @@ def _panel_title_matches(title, tab=None):
         return False
     if tab == "help":
         return "使用帮助" in title
+    if tab == "logs":
+        return "断线日志" in title
     if tab == "settings":
         return "设置与帮助" in title
-    return "设置与帮助" in title or "使用帮助" in title
+    return "设置与帮助" in title or "使用帮助" in title or "断线日志" in title
 
 
 def _panel_window_handles(tab=None):
@@ -848,7 +860,12 @@ def open_panel(tab="settings", status_provider=None, log_func=None):
                             pass
                     return True
             port = _ensure_server()
-            path = "/?tab=help" if tab == "help" else "/?tab=settings"
+            if tab == "help":
+                path = "/?tab=help"
+            elif tab == "logs":
+                path = "/?tab=logs"
+            else:
+                path = "/?tab=settings"
             url = "http://127.0.0.1:%d%s" % (port, path)
             _LAST_OPEN_TS = time.monotonic()
             ok = _open_window(url)

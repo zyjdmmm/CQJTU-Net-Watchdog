@@ -19,6 +19,7 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.concurrent.Executors;
@@ -58,6 +59,8 @@ public class WatchdogService extends Service {
     private volatile boolean lastWifiValidated = false;
     private volatile boolean wasOnline = false;
     private volatile boolean outageDisconnectHandled = false;
+    private long lastTaskStartElapsed = 0L;
+    private long lastTaskDurationMs = 0L;
 
     @Override
     public void onCreate() {
@@ -68,6 +71,9 @@ public class WatchdogService extends Service {
 
         WatchdogState.running = true;
         WatchdogState.lastRecover = "--";
+        WatchdogState.clearBackgroundLimited();
+        lastTaskStartElapsed = 0L;
+        lastTaskDurationMs = 0L;
         WatchdogState.update("starting", "启动中", "正在启动看门狗...", false, "");
         startForegroundCompat(buildNotification());
         acquireKeepAliveLocks();
@@ -79,7 +85,45 @@ public class WatchdogService extends Service {
             return t;
         });
         registerWifiCallback();
-        executor.scheduleWithFixedDelay(this::checkOnce, 0L, CHECK_INTERVAL_SECONDS, TimeUnit.SECONDS);
+        executor.scheduleWithFixedDelay(this::runScheduledCheck, 0L, CHECK_INTERVAL_SECONDS, TimeUnit.SECONDS);
+    }
+
+    private void runScheduledCheck() {
+        runTask(this::checkOnce);
+    }
+
+    private void runManualRecover() {
+        runTask(this::manualRecover);
+    }
+
+    /**
+     * Runs a serialized task and checks whether the previous task's expected
+     * 5-second delay was exceeded by a long stall. Normally the next task starts
+     * about (previous task duration + 5s) later; an extra delay above 30s means
+     * the OEM froze the whole process while the screen was off (seen on ColorOS
+     * as OplusHansManager "freeze uid ... scene: LcdOff", which also force
+     * releases our partial wake lock).
+     */
+    private void runTask(Runnable task) {
+        long start = SystemClock.elapsedRealtime();
+        if (lastTaskStartElapsed > 0L) {
+            long expectedGap = lastTaskDurationMs + CHECK_INTERVAL_SECONDS * 1000L;
+            long extraDelay = (start - lastTaskStartElapsed) - expectedGap;
+            if (extraDelay > 30000L) {
+                long gapSec = extraDelay / 1000L;
+                WatchdogState.setBackgroundLimited(gapSec);
+                Log.w(TAG, "scheduled check delayed " + gapSec
+                        + "s beyond expected; likely OEM background freeze while screen off");
+            }
+        }
+        lastTaskStartElapsed = start;
+        try {
+            task.run();
+        } catch (Throwable t) {
+            Log.e(TAG, "scheduled check crashed: " + t, t);
+        } finally {
+            lastTaskDurationMs = Math.max(0L, SystemClock.elapsedRealtime() - start);
+        }
     }
 
     @Override
@@ -96,7 +140,7 @@ public class WatchdogService extends Service {
             Log.i(TAG, "manual reconnect action received");
             if (executor != null && !executor.isShutdown()) {
                 try {
-                    executor.execute(this::manualRecover);
+                    executor.execute(this::runManualRecover);
                 } catch (RejectedExecutionException ignored) {}
             }
             return START_STICKY;
@@ -268,7 +312,7 @@ public class WatchdogService extends Service {
         try {
             ex.execute(() -> {
                 Log.i(TAG, "network event check: " + reason);
-                checkOnce();
+                runScheduledCheck();
             });
         } catch (RejectedExecutionException ignored) {}
     }
@@ -508,12 +552,10 @@ public class WatchdogService extends Service {
             outageDisconnectHandled = true;
             if (AppConfig.manualDisconnectRecent(this, 180000L)) {
                 Log.i(TAG, "offline after explicit user action; not recorded as operator disconnect");
-            } else if (DisconnectLog.isEnabled(this)) {
+            } else {
                 if (DisconnectLog.appendOperatorDisconnect(this, ip)) {
                     Log.i(TAG, "operator disconnect event recorded ip=" + ip);
                 }
-            } else {
-                Log.i(TAG, "operator disconnect detected but logging is disabled ip=" + ip);
             }
         }
         wasOnline = false;

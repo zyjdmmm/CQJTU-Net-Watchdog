@@ -14,6 +14,10 @@ public final class WatchdogState {
     public static volatile String ip = "";
     public static volatile String lastCheck = "--";
     public static volatile String lastRecover = "--";
+    // Set when a scheduled 5s check arrives much later than expected, which means
+    // the OEM (e.g. ColorOS OplusHansManager LcdOff freeze) froze the process.
+    public static volatile boolean backgroundLimited = false;
+    public static volatile long backgroundLimitedSeconds = 0L;
 
     private WatchdogState() {}
 
@@ -28,6 +32,18 @@ public final class WatchdogState {
 
     public static synchronized void setRecoverResult(String result) {
         WatchdogState.lastRecover = now() + " " + result;
+    }
+
+    public static synchronized void setBackgroundLimited(long gapSeconds) {
+        backgroundLimited = true;
+        if (gapSeconds > backgroundLimitedSeconds) {
+            backgroundLimitedSeconds = gapSeconds;
+        }
+    }
+
+    public static synchronized void clearBackgroundLimited() {
+        backgroundLimited = false;
+        backgroundLimitedSeconds = 0L;
     }
 
     public static synchronized void setStopped() {

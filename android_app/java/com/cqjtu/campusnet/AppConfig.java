@@ -47,7 +47,7 @@ public final class AppConfig {
         s.acIp = acIp == null ? "" : acIp.trim();
         String acName = sp.getString("ac_name", "");
         s.acName = acName == null ? "" : acName.trim();
-        s.logDisconnects = sp.getBoolean("log_disconnects", true);
+        s.logDisconnects = true;
         return s;
     }
 
@@ -65,7 +65,7 @@ public final class AppConfig {
         e.putString("isp", normalizeIsp(isp));
         e.putString("ac_ip", acIp == null ? "" : acIp.trim());
         e.putString("ac_name", acName == null ? "" : acName.trim());
-        e.putBoolean("log_disconnects", logDisconnects);
+        e.putBoolean("log_disconnects", true);
         e.putBoolean("configured", true);
         e.apply();
     }

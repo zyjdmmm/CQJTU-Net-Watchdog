@@ -335,7 +335,7 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("ac_ip", cfg)
         self.assertNotIn("ac_name", cfg)
         saved = config_store.save_settings("student", "secret", "cmcc", "wired", "my-ssid")
-        self.assertEqual(saved["network_mode"], "wired")
+        self.assertEqual(saved["network_mode"], "auto")
         self.assertEqual(saved["ssid"], "my-ssid")
         loaded = config_store.load_settings()
         self.assertEqual(loaded["account"], "student")
@@ -347,7 +347,7 @@ class ConfigTests(unittest.TestCase):
         pref = config_store.save_preferences(network_mode="wifi")
         self.assertEqual(pref["account"], "student")
         self.assertEqual(pref["password"], "secret")
-        self.assertEqual(pref["network_mode"], "wifi")
+        self.assertEqual(pref["network_mode"], "auto")
         self.assertNotIn("ac_ip", pref)
 
 

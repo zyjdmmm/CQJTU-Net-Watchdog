@@ -40,7 +40,7 @@ from pathlib import Path
 
 APP_NAME = "重庆交通大学网络看门狗"
 EDITION = "Linux 版"
-VERSION = "2.4"
+VERSION = "2.5"
 PROJECT_URL = "https://github.com/zyjdmmm/CQJTU-Net-Watchdog"
 DISCONNECT_LOG_HEADER = "# 运营商主动断线日志（仅记录看门狗运行期间、网络链路正常但被运营商断开的时刻）\n"
 
@@ -153,16 +153,8 @@ def normalize_ssid(ssid):
 
 
 def normalize_log_disconnects(value):
-    if value is None:
-        return True
-    if isinstance(value, str):
-        text = value.strip().lower()
-        if text in ("0", "false", "no", "off", "disabled", "禁用", "关", "关闭"):
-            return False
-        if text in ("1", "true", "yes", "on", "enabled", "启用", "开", "开启"):
-            return True
-        return True
-    return bool(value)
+    """Operator disconnect logging is always on; no user toggle needed."""
+    return True
 
 
 def load_config():
@@ -247,10 +239,7 @@ def now_iso(ts=None):
 
 
 def log_disconnect_event(detail, when=None):
-    """Append one operator-disconnect event when the option is enabled."""
-    cfg = load_config()
-    if not cfg.get("log_disconnects", True):
-        return False
+    """Append one operator-disconnect event."""
     moment = when if when is not None else time.time()
     line = "%s  %s\n" % (now_iso(moment), str(detail or "").strip())
     try:
@@ -1109,8 +1098,6 @@ def run_daemon():
                 if link in ("wired", "wifi") and ip and not manual_disconnect_recent():
                     if record_operator_disconnect(link, ip):
                         log("operator disconnect event recorded: link=%s ip=%s" % (link, ip))
-                    elif not cfg.get("log_disconnects", True):
-                        log("operator disconnect detected but logging is disabled: link=%s ip=%s" % (link, ip))
                 elif manual_disconnect_recent():
                     log("offline after explicit user logout; not recorded as operator disconnect")
                 else:
@@ -1284,10 +1271,7 @@ def cmd_status(_args=None):
             print("  提示       systemd 服务处于 failed；可运行 logs 查看原因")
     print("  状态文件   %s" % STATUS_FILE)
     print("  日志文件   %s" % LOG_FILE)
-    print("  断线日志   %s（%s）" % (
-        "已开启" if cfg.get("log_disconnects", True) else "已关闭",
-        DISCONNECT_LOG_FILE,
-    ))
+    print("  断线日志   %s（默认开启）" % DISCONNECT_LOG_FILE)
     print("  项目地址   %s" % PROJECT_URL)
     if configured and active != "active" and not running:
         print(_c("  提示：运行 cqjtu-net-watchdog install 可安装为 systemd 用户服务并开机自启。", "gray", color))
@@ -1370,18 +1354,13 @@ def cmd_setup(_args):
     if network_mode in ("auto", "wifi"):
         raw = input("Wi-Fi 名称 SSID [直接回车=%s]：" % old["ssid"]).strip()
         ssid = normalize_ssid(raw or old["ssid"])
-    use_log = _ask_yes_no(
-        "记录运营商断线日志（仅记录运营商主动断开，不记录手动断开）",
-        old.get("log_disconnects", True),
-    )
     try:
-        save_config(acc, pwd, isp, network_mode, ssid, use_log)
+        save_config(acc, pwd, isp, network_mode, ssid, True)
     except ValueError as exc:
         print("保存失败：%s" % exc)
         return 1
-    print("已保存：账号 %s，运营商 %s，网络模式 %s，SSID %s，断线日志 %s。" % (
-        acc, isp_label(isp), NETWORK_MODE_LABEL.get(network_mode, network_mode), ssid,
-        "开启" if use_log else "关闭"))
+    print("已保存：账号 %s，运营商 %s，网络模式 %s，SSID %s，断线日志默认开启。" % (
+        acc, isp_label(isp), NETWORK_MODE_LABEL.get(network_mode, network_mode), ssid))
     if shutil.which("systemctl") and UNIT_FILE.exists():
         rc, _out = run_cmd(["systemctl", "--user", "restart", UNIT_NAME], timeout=8.0)
         print("已重启 systemd 服务（rc=%s）。" % rc)

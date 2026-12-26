@@ -11,6 +11,7 @@ CAMPUS_DISCONNECT_LOG.
 import datetime
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -155,10 +156,8 @@ def isp_label(isp):
 
 
 def normalize_network_mode(mode):
-    code = str(mode if mode is not None else "").strip().lower()
-    if not code:
-        return DEFAULT_NETWORK_MODE
-    return _NETWORK_MODE_ALIASES.get(code, DEFAULT_NETWORK_MODE)
+    """Always auto-detect the current network (wired first, then Wi-Fi)."""
+    return DEFAULT_NETWORK_MODE
 
 
 def normalize_ssid(ssid):
@@ -167,16 +166,8 @@ def normalize_ssid(ssid):
 
 
 def normalize_log_disconnects(value):
-    if value is None:
-        return DEFAULT_LOG_DISCONNECTS
-    if isinstance(value, str):
-        text = value.strip().lower()
-        if text in ("0", "false", "no", "off", "disabled", "禁用", "关", "关闭"):
-            return False
-        if text in ("1", "true", "yes", "on", "enabled", "启用", "开", "开启"):
-            return True
-        return DEFAULT_LOG_DISCONNECTS
-    return bool(value)
+    """Operator disconnect logging is always on; no user toggle needed."""
+    return True
 
 
 def is_configured(settings=None):
@@ -297,7 +288,7 @@ def config_path():
 
 # ------------------------- disconnect event log -------------------------
 def disconnect_logging_enabled():
-    return bool(load_settings().get("log_disconnects", DEFAULT_LOG_DISCONNECTS))
+    return True
 
 
 def ensure_disconnect_log_file():
@@ -315,9 +306,7 @@ def ensure_disconnect_log_file():
 
 
 def append_disconnect_event(detail, when=None):
-    """Append one operator-disconnect event when the option is enabled."""
-    if not disconnect_logging_enabled():
-        return False
+    """Append one operator-disconnect event."""
     moment = when if when is not None else datetime.datetime.now()
     ts = moment.strftime("%Y-%m-%d %H:%M:%S")
     line = "%s  %s\n" % (ts, str(detail or "").strip())
@@ -345,6 +334,33 @@ def record_operator_disconnect(link, ip, extra=""):
     if extra:
         detail += "；" + str(extra)
     return append_disconnect_event(detail)
+
+
+_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*(.*)$")
+
+
+def read_disconnect_events(limit=300):
+    """Return newest-first disconnect log rows for the browser table."""
+    rows = []
+    try:
+        with open(DISCONNECT_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                match = _TS_RE.match(line)
+                if match:
+                    rows.append({"time": match.group(1), "detail": match.group(2).strip()})
+                else:
+                    rows.append({"time": "", "detail": line})
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []
+    if limit and len(rows) > limit:
+        rows = rows[-limit:]
+    rows.reverse()
+    return rows
 
 
 # ------------------------- manual logout suppression -------------------------

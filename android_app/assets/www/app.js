@@ -6,6 +6,9 @@
   var settingsLoaded = false;
   var toastTimer = null;
   var initialTabChosen = false;
+  var currentTab = "status";
+  var logsLoading = false;
+  var BG_HINT_DEFAULT = "请勿在最近任务中划掉本应用；OPPO/一加/realme 请点“后台设置”进入应用详情 → 耗电管理，开启“允许完全后台行为”和“允许自启动”。";
 
   function $(id) { return document.getElementById(id); }
 
@@ -29,12 +32,14 @@
   }
 
   function showTab(name) {
-    ["status", "settings", "help"].forEach(function (t) {
+    currentTab = ["status", "settings", "logs", "help"].includes(name) ? name : "status";
+    ["status", "settings", "logs", "help"].forEach(function (t) {
       var tab = $("tab-" + t);
       var pane = $("pane-" + t);
-      if (tab) tab.classList.toggle("active", t === name);
-      if (pane) pane.hidden = (t !== name);
+      if (tab) tab.classList.toggle("active", t === currentTab);
+      if (pane) pane.hidden = (t !== currentTab);
     });
+    if (currentTab === "logs") loadDisconnectLogs();
     try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); }
   }
 
@@ -53,8 +58,61 @@
     var isp = s.isp || "telecom";
     if (!["telecom", "cmcc", "unicom", "campus"].includes(isp)) isp = "telecom";
     $("isp").value = isp;
-    $("log_disconnects").checked = s.log_disconnects !== false;
     settingsLoaded = true;
+  }
+
+  function renderDisconnectLogs(text) {
+    var body = $("logBody");
+    if (!body) return;
+    body.textContent = "";
+    var rawLines = String(text || "").split(/\r?\n/);
+    var rows = [];
+    rawLines.forEach(function (line) {
+      var t = line.trim();
+      if (!t || t.charAt(0) === "#") return;
+      var m = t.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(.*)$/);
+      if (m) rows.push({time: m[1], detail: m[2]});
+      else rows.push({time: "--", detail: t});
+    });
+    rows.reverse();
+    if (!rows.length) {
+      var trEmpty = document.createElement("tr");
+      var tdEmpty = document.createElement("td");
+      tdEmpty.colSpan = 2;
+      tdEmpty.className = "log-empty";
+      tdEmpty.textContent = "暂无运营商主动断线记录";
+      trEmpty.appendChild(tdEmpty);
+      body.appendChild(trEmpty);
+      return;
+    }
+    rows.forEach(function (item) {
+      var tr = document.createElement("tr");
+      var tdTime = document.createElement("td");
+      tdTime.className = "log-time";
+      tdTime.textContent = item.time;
+      var tdDetail = document.createElement("td");
+      tdDetail.textContent = item.detail;
+      tr.appendChild(tdTime);
+      tr.appendChild(tdDetail);
+      body.appendChild(tr);
+    });
+  }
+
+  function loadDisconnectLogs() {
+    var body = $("logBody");
+    if (!body || logsLoading) return;
+    if (!bridge) {
+      renderDisconnectLogs("");
+      return;
+    }
+    logsLoading = true;
+    try {
+      renderDisconnectLogs(bridge.getDisconnectLog());
+    } catch (e) {
+      renderDisconnectLogs("");
+    } finally {
+      logsLoading = false;
+    }
   }
 
   function refresh() {
@@ -109,6 +167,18 @@
     btnBattery.disabled = batteryOk;
     btnBattery.textContent = batteryOk ? "已设置" : "设为不限制";
 
+    var bgLimited = !!st.backgroundLimited;
+    setTag("bgTag", !bgLimited, "正常", "曾受限");
+    var bgHint = $("bgHint");
+    if (bgHint) {
+      if (bgLimited) {
+        var delaySec = st.backgroundLimitedSeconds || 0;
+        bgHint.textContent = "检测到系统在息屏后冻结了看门狗" + (delaySec > 0 ? "（检查延迟约 " + delaySec + " 秒）" : "") + "，请点“后台设置” → 耗电管理，开启“允许完全后台行为”和“允许自启动”。";
+      } else {
+        bgHint.textContent = BG_HINT_DEFAULT;
+      }
+    }
+
     if (!initialTabChosen) {
       initialTabChosen = true;
       if (!configured) {
@@ -143,7 +213,7 @@
     var account = $("account").value.trim();
     var password = $("password").value;
     var isp = $("isp").value || "telecom";
-    var logDisconnects = !!$("log_disconnects").checked;
+    var logDisconnects = true;
     // AC parameters are fully automatic; never read user overrides.
     var acIp = "";
     var acName = "";
@@ -202,6 +272,11 @@
       bridge.openBatterySettings();
       toast("请在系统弹窗中允许“不限制电池优化”");
     });
+    $("btnBackground").addEventListener("click", function () {
+      if (!bridge) return;
+      bridge.openBackgroundSettings();
+      toast("请进入“耗电管理”开启允许自启动 / 允许完全后台行为");
+    });
     $("togglePwd").addEventListener("click", function () {
       var pwd = $("password");
       if (pwd.type === "password") {
@@ -211,10 +286,6 @@
         pwd.type = "password";
         this.textContent = "显示";
       }
-    });
-    $("btnLog").addEventListener("click", function () {
-      if (!bridge) return;
-      bridge.showDisconnectLog();
     });
     $("btnProject").addEventListener("click", function () {
       if (!bridge) return;
@@ -228,5 +299,8 @@
   bindEvents();
   fillSettings();
   refresh();
-  setInterval(refresh, 1000);
+  setInterval(function () {
+    refresh();
+    if (currentTab === "logs") loadDisconnectLogs();
+  }, 1000);
 })();
