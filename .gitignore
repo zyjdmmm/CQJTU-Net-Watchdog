@@ -47,6 +47,7 @@ watchdog_v3/diag_*.py
 
 # macOS / 编辑器
 .DS_Store
+macos_app/.build/
 .vscode/
 .idea/
 xcuserdata/

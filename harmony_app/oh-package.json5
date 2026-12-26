@@ -1,0 +1,10 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "cqjtu-net-watchdog-harmony",
+  "version": "2.5.0",
+  "description": "重庆交通大学网络看门狗鸿蒙版",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {}
+}

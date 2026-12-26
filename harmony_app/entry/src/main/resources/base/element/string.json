@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "重庆交通大学网络看门狗"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "自动检测并重连校园网"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "网络看门狗"
+    }
+  ]
+}
