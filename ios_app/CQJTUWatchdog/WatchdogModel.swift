@@ -253,7 +253,7 @@ final class WatchdogModel: ObservableObject {
                     markOnline(didRecover: true)
                 } else {
                     state = .online
-                    detail = "手动重连成功，百度已可达"
+                    detail = "手动重连成功，网络已恢复"
                     lastCheck = timeString()
                 }
             } else {
@@ -318,10 +318,10 @@ final class WatchdogModel: ObservableObject {
         if didRecover || wasOutage {
             recoveries += 1
             lastRecover = timeString()
-            detail = "自动重连成功，百度已可达"
+            detail = "自动重连成功，网络已恢复"
             sendNotification(title: "网络已恢复", body: "校园网已重新连接，现在可以正常上网。")
         } else {
-            detail = "百度真实可达"
+            detail = "网络连接正常"
         }
     }
 

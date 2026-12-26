@@ -92,6 +92,14 @@ final class PortalClientTests: XCTestCase {
         XCTAssertTrue(url.contains("wlan_user_ip=10.81.244.185"))
     }
 
+    func testLightProbeDefaultsOnlineAndPortalFalse() {
+        let probe = LightProbe()
+        XCTAssertFalse(probe.online)
+        XCTAssertFalse(probe.portal)
+        XCTAssertEqual(PortalClient.probe204URL.absoluteString,
+                       "http://connect.rom.miui.com/generate_204")
+    }
+
     func testLocalNetworkInfoIsSafeToProbe() {
         let info = PortalClient.localNetworkInfo()
         if !info.ip.isEmpty {

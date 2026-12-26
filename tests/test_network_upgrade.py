@@ -391,15 +391,17 @@ class ScriptLoginFlowTests(unittest.TestCase):
             state["login_calls"] += 1
             return {"http_status": 200, "result": 1, "msg": "", "conflict": False, "ok_http": True}
 
-        def fake_check_online(timeout=5.0):
+        def fake_verify_after_login(timeout_seconds=4.5):
             return state["login_calls"] >= 2  # first AC candidate fails real-world check
 
         with mock.patch.object(sw, "login_once", side_effect=fake_login_once), \
-                mock.patch.object(sw, "check_online", side_effect=fake_check_online), \
+                mock.patch.object(sw, "verify_online_after_login", side_effect=fake_verify_after_login), \
+                mock.patch.object(sw, "check_online") as fake_check_online, \
                 mock.patch.object(sw, "script_logout") as fake_logout, \
                 mock.patch.object(sw.time, "sleep", lambda s: _REAL_SLEEP(0.001)):
             ok = sw.attempt_login(self.settings, net_ctx, portal_ctx=portal_ctx)
         self.assertTrue(ok)
+        fake_check_online.assert_not_called()
         self.assertEqual(
             tried,
             [("172.30.21.9", "AC_New", "portal"), ("", "", "empty")],
@@ -422,6 +424,9 @@ class ScriptLoginFlowTests(unittest.TestCase):
         def fake_check_online(timeout=5.0):
             return "login" in order
 
+        def fake_verify_after_login(timeout_seconds=4.5):
+            return "login" in order
+
         with mock.patch.object(sw, "prepare_network", return_value=net_ctx), \
                 mock.patch.object(sw, "get_network_context", return_value=net_ctx), \
                 mock.patch.object(sw.net, "query_chkstatus", return_value={"parsed": True, "online": True}), \
@@ -429,6 +434,7 @@ class ScriptLoginFlowTests(unittest.TestCase):
                 mock.patch.object(sw, "script_logout", side_effect=fake_logout), \
                 mock.patch.object(sw, "login_once", side_effect=fake_login_once), \
                 mock.patch.object(sw, "check_online", side_effect=fake_check_online), \
+                mock.patch.object(sw, "verify_online_after_login", side_effect=fake_verify_after_login), \
                 mock.patch.object(sw.time, "sleep", lambda s: _REAL_SLEEP(0.001)):
             ok = sw.recover_script()
         self.assertTrue(ok)
@@ -450,6 +456,7 @@ class ScriptLoginFlowTests(unittest.TestCase):
                 mock.patch.object(sw, "script_logout") as fake_logout, \
                 mock.patch.object(sw, "login_once", side_effect=fake_login_once), \
                 mock.patch.object(sw, "check_online", side_effect=lambda timeout=5.0: "login" in order), \
+                mock.patch.object(sw, "verify_online_after_login", side_effect=lambda timeout_seconds=4.5: "login" in order), \
                 mock.patch.object(sw.time, "sleep", lambda s: _REAL_SLEEP(0.001)):
             ok = sw.recover_script()
         self.assertTrue(ok)
@@ -480,6 +487,7 @@ class ScriptLoginFlowTests(unittest.TestCase):
                 mock.patch.object(sw, "script_logout", side_effect=fake_logout), \
                 mock.patch.object(sw, "login_once", side_effect=fake_login_once), \
                 mock.patch.object(sw, "check_online", side_effect=lambda timeout=5.0: state["logins"] >= 2), \
+                mock.patch.object(sw, "verify_online_after_login", side_effect=lambda timeout_seconds=4.5: state["logins"] >= 2), \
                 mock.patch.object(sw.time, "sleep", lambda s: _REAL_SLEEP(0.001)):
             ok = sw.recover_script()
         self.assertTrue(ok)
@@ -487,6 +495,123 @@ class ScriptLoginFlowTests(unittest.TestCase):
         self.assertEqual(state["logins"], 2)
         self.assertEqual(tried[0], tried[1])
         self.assertEqual(tried[0][2], "portal")
+
+
+class OnlineProbeStrategyTests(unittest.TestCase):
+    def test_probe_light_classifies_204_and_portal_redirect(self):
+        with mock.patch.object(net, "probe_generate_204", return_value={
+                "status": 204, "location": "", "body": "", "error": ""}):
+            ok = net.probe_online_light()
+        self.assertTrue(ok["online"])
+        self.assertFalse(ok["portal"])
+
+        with mock.patch.object(net, "probe_generate_204", return_value={
+                "status": 302,
+                "location": "http://172.19.7.17/a79.htm?wlanacip=10.1.1.1&wlanacname=AC_New",
+                "body": "", "error": ""}):
+            portal = net.probe_online_light()
+        self.assertFalse(portal["online"])
+        self.assertTrue(portal["portal"])
+
+        with mock.patch.object(net, "probe_generate_204", return_value={
+                "status": 0, "location": "", "body": "", "error": "timeout"}):
+            timeout = net.probe_online_light()
+        self.assertFalse(timeout["online"])
+        self.assertFalse(timeout["portal"])
+
+    def test_single_transient_failure_is_debounced_without_baidu(self):
+        sleeps = []
+        responses = [
+            {"online": False, "portal": False, "status": 0},
+            {"online": True, "portal": False, "status": 204},
+        ]
+        with mock.patch.object(net, "probe_online_light", side_effect=responses), \
+                mock.patch.object(net, "baidu_reachable") as baidu:
+            ok = net.check_online_resilient(sleep_fn=sleeps.append)
+        self.assertTrue(ok)
+        self.assertEqual(sleeps, [net.ONLINE_CONFIRM_DELAY])
+        baidu.assert_not_called()
+
+    def test_two_portal_intercepts_offline_without_baidu(self):
+        portal = {"online": False, "portal": True, "status": 302}
+        sleeps = []
+        with mock.patch.object(net, "probe_online_light", return_value=portal), \
+                mock.patch.object(net, "baidu_reachable") as baidu:
+            ok = net.check_online_resilient(sleep_fn=sleeps.append)
+        self.assertFalse(ok)
+        self.assertEqual(sleeps, [net.ONLINE_CONFIRM_DELAY])
+        baidu.assert_not_called()
+
+    def test_ambiguous_failure_falls_back_to_baidu(self):
+        err = {"online": False, "portal": False, "status": 0}
+        with mock.patch.object(net, "probe_online_light", return_value=err), \
+                mock.patch.object(net, "baidu_reachable", return_value=True) as baidu:
+            ok = net.check_online_resilient(sleep_fn=lambda s: None)
+        self.assertTrue(ok)
+        baidu.assert_called_once()
+
+    def test_verify_after_login_uses_204_without_baidu(self):
+        clock = {"t": 0.0}
+        sleeps = []
+        responses = [
+            {"online": False, "portal": True, "status": 302},
+            {"online": False, "portal": True, "status": 302},
+            {"online": True, "portal": False, "status": 204},
+        ]
+
+        def fake_time():
+            return clock["t"]
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            clock["t"] += sec
+
+        with mock.patch.object(net, "probe_online_light", side_effect=responses), \
+                mock.patch.object(net, "baidu_reachable") as baidu, \
+                mock.patch.object(net.time, "time", side_effect=fake_time):
+            ok = net.verify_online_after_login(timeout_seconds=3.0, sleep_fn=fake_sleep)
+        self.assertTrue(ok)
+        self.assertEqual(len(sleeps), 2)
+        baidu.assert_not_called()
+
+    def test_verify_after_login_never_hits_baidu_on_portal_intercepts(self):
+        clock = {"t": 0.0}
+
+        def fake_time():
+            return clock["t"]
+
+        def fake_sleep(sec):
+            clock["t"] += sec
+
+        portal = {"online": False, "portal": True, "status": 302}
+        with mock.patch.object(net, "probe_online_light", return_value=portal), \
+                mock.patch.object(net, "baidu_reachable") as baidu, \
+                mock.patch.object(net.time, "time", side_effect=fake_time):
+            ok = net.verify_online_after_login(timeout_seconds=3.0, sleep_fn=fake_sleep)
+        self.assertFalse(ok)
+        baidu.assert_not_called()
+
+    def test_verify_after_login_falls_back_to_baidu_after_nonportal_failures(self):
+        clock = {"t": 0.0}
+
+        def fake_time():
+            return clock["t"]
+
+        def fake_sleep(sec):
+            clock["t"] += sec
+
+        err = {"online": False, "portal": False, "status": 0}
+        with mock.patch.object(net, "probe_online_light", return_value=err), \
+                mock.patch.object(net, "baidu_reachable", return_value=True) as baidu, \
+                mock.patch.object(net.time, "time", side_effect=fake_time):
+            ok = net.verify_online_after_login(timeout_seconds=3.0, sleep_fn=fake_sleep)
+        self.assertTrue(ok)
+        baidu.assert_called_once()
+
+    def test_wrapper_check_online_delegates_to_resilient_strategy(self):
+        with mock.patch.object(net, "check_online_resilient", return_value=True) as resilient:
+            self.assertTrue(sw.check_online(timeout=5.0))
+        self.assertEqual(resilient.call_args.kwargs["timeout"], net.LIGHT_PROBE_TIMEOUT)
 
 
 if __name__ == "__main__":

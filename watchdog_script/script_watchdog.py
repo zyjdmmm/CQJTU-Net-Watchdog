@@ -2,25 +2,27 @@
 """Pure-HTTP campus network watchdog for CQJTU Dr.COM portal.
 
 No browser, no Edge, no mouse simulation: only HTTP requests.
-Flow when baidu.com is unreachable:
+Flow when the network is unreachable:
   1. resolve network according to network_mode (auto=wired first / wired / wifi);
      never force Wi-Fi when wired Ethernet is usable, and never call
      netsh wlan connect while Software/Hardware radio is Off
   2. query /drcom/chkstatus for real portal state (IP, account, flow, time)
   3. probe the portal jump without following redirects and extract
      wlanacip / wlanacname / wlanuserip dynamically
-  4. only logout first when the portal claims online but baidu is unreachable
-     (fake/stale session), or when login reports a session conflict
+  4. only logout first when the portal claims online but the network is
+     unreachable (fake/stale session), or when login reports a session conflict
   5. try AC candidates in order: manual override -> dynamically extracted ->
      ("", "") for wired direct -> legacy Wi-Fi AC only if confirmed wireless
-  6. verify https://www.baidu.com is really reachable (the only success proof)
+  6. verify the session with the lightweight generate_204 probe (204 means
+     authorized internet access); Baidu HTTPS is only a rare fallback when
+     the 204 endpoint itself fails for non-portal reasons.
 If the script fails, the gate expires and the rough tray EXE takes over.
 
 Modes:
   python script_watchdog.py             # daemon loop (default interval 3s)
   python script_watchdog.py --once      # single check/recovery attempt
   python script_watchdog.py --logout    # script logout only (for testing)
-  python script_watchdog.py --login     # script login flow + verify baidu
+  python script_watchdog.py --login     # script login flow + verification
   python script_watchdog.py --status    # check online once
 """
 import argparse
@@ -46,11 +48,10 @@ PORTAL_HOST = net.PORTAL_HOST
 PORTAL_URL = net.PORTAL_URL
 LOGIN_ENDPOINT = "http://172.19.7.17:801/eportal/portal/login"
 LOGOUT_ENDPOINT = "http://172.19.7.17:801/eportal/portal/logout"
-BAIDU_URL = "https://www.baidu.com/"
 
 DEFAULT_INTERVAL = float(os.environ.get("CAMPUS_SCRIPT_INTERVAL", "3"))
 LOGIN_WAIT = float(os.environ.get("CAMPUS_SCRIPT_LOGIN_WAIT", "25"))
-CANDIDATE_VERIFY_WAIT = float(os.environ.get("CAMPUS_CANDIDATE_VERIFY_WAIT", "3.5"))
+CANDIDATE_VERIFY_WAIT = float(os.environ.get("CAMPUS_CANDIDATE_VERIFY_WAIT", "4.5"))
 RETRY_GAP = float(os.environ.get("CAMPUS_SCRIPT_RETRY_GAP", "45"))
 GATE_TTL = 35.0
 # Keep in sync with the click-fallback EXE folder when deployed together.
@@ -225,17 +226,23 @@ def http_get(url, timeout=8.0, referer=None):
 
 
 def check_online(timeout=5.0):
-    """Only real baidu.com reachability counts as ONLINE."""
-    req = urllib.request.Request(
-        BAIDU_URL,
-        headers={"User-Agent": BROWSER_UA, "Accept": "*/*"},
+    """Resilient online check.
+
+    Primary: generate_204 (tiny HTTP request, zero-byte 204 response).
+    A single failed probe is retried after 0.6s, so a transient packet loss
+    never triggers a reconnect.  Baidu HTTPS is only a fallback when two 204
+    probes failed for non-portal reasons.
+    """
+    probe_timeout = min(net.LIGHT_PROBE_TIMEOUT, max(0.8, float(timeout)))
+    return net.check_online_resilient(timeout=probe_timeout)
+
+
+def verify_online_after_login(timeout_seconds=net.POST_LOGIN_VERIFY_TIMEOUT):
+    """Post-login verification: poll 204 probe; Baidu only as rare fallback."""
+    return net.verify_online_after_login(
+        timeout_seconds=timeout_seconds,
+        sleep_fn=time.sleep,
     )
-    try:
-        with _opener(ssl_unverified=True).open(req, timeout=timeout) as resp:
-            body = resp.read(4096).decode("utf-8", "ignore").lower()
-            return resp.status == 200 and "baidu" in body
-    except Exception:
-        return False
 
 
 def get_network_context(settings=None):
@@ -443,7 +450,7 @@ def _is_session_conflict(msg):
 def login_once(ip, ac_ip="", ac_name="", settings=None, source=""):
     """Single HTTP login request for one AC candidate.
 
-    result=1 alone is NOT treated as success; caller must verify baidu.
+    result=1 alone is NOT treated as success; caller must verify connectivity.
     Returns dict: http_status, result, msg, conflict, ok_http.
     """
     try:
@@ -532,7 +539,7 @@ def _log_portal_context(ctx):
 
 
 def attempt_login(settings, network_ctx, portal_ctx=None, already_logged_out=False):
-    """Try ordered AC candidates and verify baidu after each. Never trusts result=1."""
+    """Try ordered AC candidates and verify connectivity after each. Never trusts result=1."""
     if portal_ctx is None:
         portal_ctx = net.probe_portal_context(timeout=3.0)
         _log_portal_context(portal_ctx)
@@ -576,15 +583,12 @@ def attempt_login(settings, network_ctx, portal_ctx=None, already_logged_out=Fal
             continue
         remaining = max(0.0, deadline - time.time())
         verify_for = CANDIDATE_VERIFY_WAIT if str(res.get("result")) == "1" else 1.2
-        verify_until = time.time() + min(verify_for, remaining)
-        while time.time() < verify_until:
-            if check_online(timeout=2.0):
-                info(
-                    "login flow SUCCESS with candidate source=%s ac_ip=%s ac_name=%s (baidu reachable)"
-                    % (source, ac_ip or "(empty)", ac_name or "(empty)")
-                )
-                return True
-            time.sleep(0.5)
+        if verify_online_after_login(min(verify_for, remaining)):
+            info(
+                "login flow SUCCESS with candidate source=%s ac_ip=%s ac_name=%s (network reachable)"
+                % (source, ac_ip or "(empty)", ac_name or "(empty)")
+            )
+            return True
         idx += 1
     return False
 
@@ -625,7 +629,7 @@ def recover_script():
                 link=network_ctx.get("link", "none"),
                 mode=network_ctx.get("mode", "auto"),
             )
-            info("script recovery SUCCESS: baidu already reachable after network preparation")
+            info("script recovery SUCCESS: network already reachable after network preparation")
             return True
 
         portal = net.query_chkstatus(timeout=5.0)
@@ -636,7 +640,7 @@ def recover_script():
         already_logged_out = False
         fake_online = bool(portal.get("parsed") and portal.get("online"))
         if fake_online and not check_online(timeout=2.5):
-            info("portal reports ONLINE but baidu unreachable -> stale/fake session; logout first")
+            info("portal reports ONLINE but internet unreachable -> stale/fake session; logout first")
             logout_ok = script_logout(ip=network_ctx.get("ip") or portal_ctx.get("user_ip"))
             already_logged_out = bool(logout_ok)
             time.sleep(0.5)
@@ -645,7 +649,7 @@ def recover_script():
                 portal_ctx = net.probe_portal_context(timeout=2.5)
                 _log_portal_context(portal_ctx)
         elif fake_online:
-            info("portal reports ONLINE and baidu reachable; skip logout")
+            info("portal reports ONLINE and internet reachable; skip logout")
         else:
             info("portal reports OFFLINE (or unknown) -> direct login without logout")
 
@@ -666,10 +670,10 @@ def recover_script():
                 link=final_ctx.get("link", "none"),
                 mode=final_ctx.get("mode", "auto"),
             )
-            info("script recovery SUCCESS: baidu reachable")
+            info("script recovery SUCCESS: network reachable")
             return True
         warn(
-            "script recovery FAILED: baidu still unreachable after %.0fs; "
+            "script recovery FAILED: network still unreachable after %.0fs; "
             "leaving gate to expire for click fallback" % LOGIN_WAIT
         )
         final_ctx = get_network_context(settings) or network_ctx
@@ -856,7 +860,7 @@ def main():
     ap.add_argument("--once", action="store_true", help="single check/recovery then exit")
     ap.add_argument("--status", action="store_true", help="print status and exit")
     ap.add_argument("--logout", action="store_true", help="run script HTTP logout only")
-    ap.add_argument("--login", action="store_true", help="run script login flow (chkstatus + AC candidates) and verify baidu")
+    ap.add_argument("--login", action="store_true", help="run script login flow (chkstatus + AC candidates) and verify connectivity")
     ap.add_argument("--interval", type=float, default=DEFAULT_INTERVAL, help="online check interval seconds")
     args = ap.parse_args()
     if args.status:
@@ -873,9 +877,9 @@ def main():
         ok_login = recover_script()
         if ok_login:
             clear_gate()
-            info("manual script login SUCCESS: baidu reachable")
+            info("manual script login SUCCESS: network reachable")
             return 0
-        warn("manual script login failed: baidu unreachable")
+        warn("manual script login failed: network unreachable")
         return 1
     if args.once:
         return run_once()

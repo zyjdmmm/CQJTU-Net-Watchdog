@@ -585,9 +585,9 @@ public class WatchdogService extends Service {
                 return;
             }
             String ip = NetworkHelper.getWifiIp(connectivityManager, wifi, this);
-            boolean online = PortalClient.isBaiduReachable(wifi);
+            boolean online = PortalClient.isOnline(wifi);
             if (online) {
-                updateState("online", "在线", "百度可达，网络正常", true, ip);
+                updateState("online", "在线", "网络连接正常", true, ip);
                 Log.i(TAG, "network ONLINE ip=" + ip);
                 return;
             }
@@ -615,7 +615,7 @@ public class WatchdogService extends Service {
                 return;
             }
             String ip = NetworkHelper.getWifiIp(connectivityManager, wifi, this);
-            if (PortalClient.isBaiduReachable(wifi)) {
+            if (PortalClient.isOnline(wifi)) {
                 updateState("online", "在线", "网络正常，无需重连", true, ip);
                 Log.i(TAG, "manual recovery skipped: already online");
                 return;
@@ -633,7 +633,7 @@ public class WatchdogService extends Service {
     private void recoverySuccess(long begin, String ip) {
         long sec = Math.max(1L, (System.currentTimeMillis() - begin) / 1000L);
         WatchdogState.setRecoverResult("成功");
-        updateState("online", "在线", "已自动重连，百度可达（约 " + sec + " 秒）", true, ip);
+        updateState("online", "在线", "已自动重连，网络已恢复（约 " + sec + " 秒）", true, ip);
         Log.i(TAG, "recovery SUCCESS in " + sec + "s");
     }
 
@@ -662,7 +662,7 @@ public class WatchdogService extends Service {
         boolean loggedOut = false;
         boolean fakeOnline = chk.parsed && chk.online;
         if (fakeOnline) {
-            Log.i(TAG, "portal reports ONLINE but baidu unreachable -> fake session; logout first");
+            Log.i(TAG, "portal reports ONLINE but internet unreachable -> fake session; logout first");
             PortalClient.logout(ip, wifi);
             loggedOut = true;
             if (!sleepQuiet(400)) return;
@@ -709,26 +709,23 @@ public class WatchdogService extends Service {
                 Log.w(TAG, "login transport error: " + PortalClient.summary(loginResult.body));
             }
             int resultCode = PortalClient.resultCode(loginResult.body);
-            long waitUntil = Math.min(deadline, System.currentTimeMillis() + (resultCode == 1 ? 3500L : 1200L));
-            while (System.currentTimeMillis() < waitUntil) {
-                if (stopping || !WatchdogState.running) return;
-                if (PortalClient.isBaiduReachable(wifi)) {
-                    recoverySuccess(begin, ip);
-                    return;
-                }
-                if (!sleepQuiet(600)) return;
+            long verifyFor = Math.min(resultCode == 1 ? 4500L : 1000L,
+                    Math.max(500L, deadline - System.currentTimeMillis()));
+            if (PortalClient.verifyOnlineAfterLogin(wifi, verifyFor)) {
+                recoverySuccess(begin, ip);
+                return;
             }
         }
 
         if (stopping || !WatchdogState.running) return;
-        if (PortalClient.isBaiduReachable(wifi)) {
+        if (PortalClient.isOnline(wifi)) {
             recoverySuccess(begin, ip);
             return;
         }
         WatchdogState.setRecoverResult("失败");
         updateState("offline", "恢复失败",
-                "已尝试登录，但百度仍不可达；稍后自动重试，也可打开门户手动登录", true, ip);
-        Log.w(TAG, "recovery FAILED: baidu still unreachable");
+                "已尝试登录，但网络仍不可达；稍后自动重试，也可打开门户手动登录", true, ip);
+        Log.w(TAG, "recovery FAILED: network still unreachable");
     }
 
     private static String maskAccount(String account) {

@@ -72,7 +72,7 @@ struct ContentView: View {
             Text("iOS 版 · 自动重连与账号设置")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
-            Text("版本 2.5 · 账号密码只保存在本机，密码存入系统钥匙串；发布版不包含任何人的账号密码。")
+            Text("版本 2.6 · 账号密码只保存在本机，密码存入系统钥匙串；发布版不包含任何人的账号密码。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="重庆交通大学网络看门狗"
 PRODUCT="CQJTUWatchdog"
-VERSION="2.5"
+VERSION="2.6"
 DIST="$PWD/dist"
 APP="$DIST/$APP_NAME.app"
 

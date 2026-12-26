@@ -78,6 +78,11 @@ struct PortalContext {
     var hasAny: Bool { !acIp.isEmpty || !acName.isEmpty || !userIp.isEmpty }
 }
 
+struct LightProbe: Equatable {
+    var online = false
+    var portal = false
+}
+
 struct PortalProbe {
     var context: PortalContext
     var probeStatus: Int
@@ -126,6 +131,25 @@ struct PortalClient {
         cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg)
     }()
+
+    /// Reusable no-redirect, proxy-free session for the tiny generate_204 probe.
+    private static let lightSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.5
+        cfg.timeoutIntervalForResource = 3.5
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        cfg.httpShouldSetCookies = false
+        cfg.connectionProxyDictionary = [:]
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    }()
+
+    private static let portalMarkers = [
+        "172.19.7.17", "a79.htm", "wlanacip", "wlanacname", "wlanuserip",
+        "drcom", "eportal", "portal/login"
+    ]
+    private static let onlineConfirmDelay: UInt64 = 600_000_000
+    private static let postLoginProbeGap: UInt64 = 550_000_000
 
     private static func enc(_ value: String) -> String {
         var allowed = CharacterSet.alphanumerics
@@ -436,8 +460,31 @@ struct PortalClient {
         return PortalProbe(context: ctx, probeStatus: p204.0, portalStatus: root.0)
     }
 
-    static func checkOnline() async -> Bool {
-        let req = makeRequest(baiduURL, timeout: 5)
+    /// Cheap online probe: generate_204 returns 204 with an empty body when
+    /// authorized; when Dr.COM kicks the session it redirects to the portal.
+    static func probeOnlineLight(timeout: TimeInterval = 2.0) async -> LightProbe {
+        let req = makeRequest(probe204URL, timeout: timeout)
+        do {
+            let (data, resp) = try await lightSession.data(for: req)
+            let http = resp as? HTTPURLResponse
+            let status = http?.statusCode ?? 0
+            var probe = LightProbe()
+            probe.online = status == 204
+            if !probe.online {
+                let location = http?.value(forHTTPHeaderField: "Location") ?? ""
+                let body = String(data: data.prefix(512), encoding: .utf8) ?? ""
+                let text = (location + "\n" + body).lowercased()
+                probe.portal = portalMarkers.contains { text.contains($0) }
+            }
+            return probe
+        } catch {
+            return LightProbe()
+        }
+    }
+
+    /// Baidu fallback; only consulted when the 204 probe is ambiguous.
+    static func checkBaiduOnline(timeout: TimeInterval = 4.0) async -> Bool {
+        let req = makeRequest(baiduURL, timeout: timeout)
         do {
             let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return false }
@@ -446,6 +493,38 @@ struct PortalClient {
         } catch {
             return false
         }
+    }
+
+    /// Resilient online check: 204 -> confirm retry after 0.6s -> rare Baidu
+    /// fallback only when two probes failed for non-portal reasons.
+    static func checkOnline() async -> Bool {
+        let first = await probeOnlineLight()
+        if first.online { return true }
+        try? await Task.sleep(nanoseconds: onlineConfirmDelay)
+        let second = await probeOnlineLight()
+        if second.online { return true }
+        if first.portal && second.portal { return false }
+        return await checkBaiduOnline()
+    }
+
+    /// Post-login verification: poll generate_204; Baidu only as a final fallback.
+    static func verifyOnlineAfterLogin(timeout: TimeInterval = 4.5) async -> Bool {
+        let deadline = Date().addingTimeInterval(max(0.6, timeout))
+        var hadNonPortalFailure = false
+        while true {
+            if Task.isCancelled { return false }
+            let remaining = max(0.5, deadline.timeIntervalSinceNow)
+            let probe = await probeOnlineLight(timeout: min(2.0, remaining))
+            if probe.online { return true }
+            if !probe.portal { hadNonPortalFailure = true }
+            let left = deadline.timeIntervalSinceNow
+            if left <= 0.05 { break }
+            try? await Task.sleep(nanoseconds: UInt64(min(0.55, left) * 1_000_000_000))
+        }
+        if hadNonPortalFailure && timeout >= 3.0 {
+            return await checkBaiduOnline(timeout: 3.0)
+        }
+        return false
     }
 
     static func logout(ip: String) async -> Bool {
@@ -522,7 +601,7 @@ struct PortalClient {
     }
 
     /// Dynamic AC login flow: probe context -> chkstatus -> conditional logout
-    /// only for fake-online / conflict -> try AC candidates -> verify baidu.
+    /// only for fake-online / conflict -> try AC candidates -> verify 204.
     static func recover(config: PortalConfig) async -> Bool {
         guard !Task.isCancelled else { return false }
         let info = localNetworkInfo()
@@ -558,13 +637,9 @@ struct PortalClient {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 resp = await login(config: config, ip: ip, acIp: acIp, acName: acName)
             }
-            let wait = parseResultCode(resp.body) == 1 ? 3.5 : 1.2
-            let waitUntil = min(deadline, Date().addingTimeInterval(wait))
-            while Date() < waitUntil {
-                if Task.isCancelled { return false }
-                if await checkOnline() { return true }
-                try? await Task.sleep(nanoseconds: 600_000_000)
-            }
+            let wait = parseResultCode(resp.body) == 1 ? 4.5 : 1.0
+            let verifyFor = min(wait, max(0.5, deadline.timeIntervalSinceNow))
+            if await verifyOnlineAfterLogin(timeout: verifyFor) { return true }
         }
         if Task.isCancelled { return false }
         return await checkOnline()

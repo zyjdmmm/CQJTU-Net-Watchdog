@@ -73,7 +73,7 @@ class MacOSSourceTests(unittest.TestCase):
             info = plistlib.load(f)
         self.assertTrue(info["LSUIElement"])
         self.assertEqual(info["LSMinimumSystemVersion"], "13.0")
-        self.assertEqual(info["CFBundleShortVersionString"], "2.5")
+        self.assertEqual(info["CFBundleShortVersionString"], "2.6")
         self.assertEqual(info["CFBundleExecutable"], "CQJTUWatchdog")
         pkg = _read("macos_app/Package.swift")
         self.assertIn(".macOS(.v13)", pkg)
@@ -154,7 +154,7 @@ class HarmonyOSSourceTests(unittest.TestCase):
     def test_module_configs_and_resources(self):
         app = _json5("harmony_app/AppScope/app.json5")
         self.assertEqual(app["app"]["bundleName"], "com.cqjtu.watchdog")
-        self.assertEqual(app["app"]["versionName"], "2.5")
+        self.assertEqual(app["app"]["versionName"], "2.6")
         module = _json5("harmony_app/entry/src/main/module.json5")["module"]
         self.assertEqual(module["mainElement"], "EntryAbility")
         self.assertIn("phone", module["deviceTypes"])

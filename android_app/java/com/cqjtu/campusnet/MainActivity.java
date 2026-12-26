@@ -224,7 +224,7 @@ public class MainActivity extends Activity {
                 o.put("batteryIgnored", batteryIgnored);
                 o.put("backgroundLimited", WatchdogState.backgroundLimited);
                 o.put("backgroundLimitedSeconds", WatchdogState.backgroundLimitedSeconds);
-                String version = "2.5";
+                String version = "2.6";
                 try {
                     PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                     if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {

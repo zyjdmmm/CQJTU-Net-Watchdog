@@ -129,7 +129,7 @@ class ConfigAndLogTests(unittest.TestCase):
         self.assertFalse(config_store.manual_disconnect_recent(0.000001))
 
     def test_log_path_env_override_and_gate_override(self):
-        self.assertTrue(sw.LOG_FILE.startswith(_TMP))
+        self.assertEqual(sw.LOG_FILE, os.environ["CAMPUS_SCRIPT_LOG"])
         self.assertTrue(sw.GATE_FILE.startswith(config_store.DATA_DIR))
         self.assertNotEqual(sw.LOG_FILE, os.path.join(config_store.BASE_DIR, "script_watchdog.log"))
 
@@ -153,7 +153,7 @@ class WindowsUiSourceTests(unittest.TestCase):
     def test_v3_ui_matches_formal_ui(self):
         self.assertEqual(_read("watchdog_script/modern_ui.py"), _read("watchdog_v3/modern_ui.py"))
         self.assertEqual(_read("watchdog_script/config_store.py"), _read("watchdog_v3/config_store.py"))
-        self.assertIn('server_version = "CQJTUWatchdogPanel/2.5"',
+        self.assertIn('server_version = "CQJTUWatchdogPanel/2.6"',
                       _read("watchdog_script/modern_ui.py"))
 
     def test_login_logout_marks_manual_and_daemon_guards(self):
@@ -191,7 +191,7 @@ class LinuxCliTests(unittest.TestCase):
         rc, out = self.run_cli("about")
         self.assertEqual(rc, 0, out)
         self.assertIn(PROJECT_URL, out)
-        self.assertIn("2.5", out)
+        self.assertIn("2.6", out)
         rc, out = self.run_cli("--help")
         self.assertEqual(rc, 0, out)
         self.assertIn("about", out)
@@ -208,7 +208,7 @@ class LinuxCliTests(unittest.TestCase):
             os.environ[k] = self.env[k]
         try:
             spec.loader.exec_module(mod)
-            self.assertEqual(mod.VERSION, "2.5")
+            self.assertEqual(mod.VERSION, "2.6")
             self.assertTrue(mod.load_config()["log_disconnects"])
             # Logging is always on; old "false" configs are normalized to true.
             cfg = mod.save_config("student", "secret", "telecom", "auto", "cqjtu-wlan", False)
@@ -287,11 +287,11 @@ class AndroidIosSourceTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(
             ROOT, "android_app", "java", "com", "cqjtu", "campusnet", "DebugReceiver.java")))
         manifest = _read("android_app/AndroidManifest.xml")
-        self.assertIn('android:versionName="2.5"', manifest)
-        self.assertIn('android:versionCode="7"', manifest)
+        self.assertIn('android:versionName="2.6"', manifest)
+        self.assertIn('android:versionCode="8"', manifest)
         self.assertNotIn("DebugReceiver", manifest)
-        self.assertIn('VERSION_NAME = "2.5"', _read("android_app/tools/build_android.py"))
-        self.assertIn('VERSION_CODE = "7"', _read("android_app/tools/build_android.py"))
+        self.assertIn('VERSION_NAME = "2.6"', _read("android_app/tools/build_android.py"))
+        self.assertIn('VERSION_CODE = "8"', _read("android_app/tools/build_android.py"))
         self.assertIn('默认始终记录', _read("android_app/README.md"))
 
     def test_ios_hints_log_table_and_project(self):
@@ -306,15 +306,15 @@ class AndroidIosSourceTests(unittest.TestCase):
         self.assertIn("recordOperatorDisconnectIfNeeded", model)
         self.assertIn("logDisconnects = true", model)
         self.assertIn("noteManualPortalOpen", view)
-        self.assertIn("版本 2.5", view)
-        self.assertIn('MARKETING_VERSION: "2.5"', _read("ios_app/project.yml"))
-        self.assertIn('CURRENT_PROJECT_VERSION: "7"', _read("ios_app/project.yml"))
-        self.assertIn("<string>2.5</string>", _read("ios_app/CQJTUWatchdog/Info.plist"))
-        self.assertIn("<key>CFBundleVersion</key>\n    <string>7</string>",
+        self.assertIn("版本 2.6", view)
+        self.assertIn('MARKETING_VERSION: "2.6"', _read("ios_app/project.yml"))
+        self.assertIn('CURRENT_PROJECT_VERSION: "8"', _read("ios_app/project.yml"))
+        self.assertIn("<string>2.6</string>", _read("ios_app/CQJTUWatchdog/Info.plist"))
+        self.assertIn("<key>CFBundleVersion</key>\n    <string>8</string>",
                       _read("ios_app/CQJTUWatchdog/Info.plist"))
-        self.assertIn("CURRENT_PROJECT_VERSION = 7;",
+        self.assertIn("CURRENT_PROJECT_VERSION = 8;",
                       _read("ios_app/CQJTUWatchdog.xcodeproj/project.pbxproj"))
-        self.assertIn("MARKETING_VERSION = 2.5;",
+        self.assertIn("MARKETING_VERSION = 2.6;",
                       _read("ios_app/CQJTUWatchdog.xcodeproj/project.pbxproj"))
 
 

@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.cqjtu.watchdog",
     "vendor": "cqjtu",
-    "versionCode": 8,
-    "versionName": "2.5",
+    "versionCode": 9,
+    "versionName": "2.6",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

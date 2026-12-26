@@ -28,5 +28,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: CQJTU-Net-Watchdog-macOS
-          path: macos_app/dist/CQJTU-Net-Watchdog-v2.5-macOS.zip
+          path: macos_app/dist/CQJTU-Net-Watchdog-v2.6-macOS.zip
           if-no-files-found: error

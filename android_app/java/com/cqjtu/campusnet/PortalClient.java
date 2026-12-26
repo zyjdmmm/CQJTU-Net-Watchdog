@@ -214,10 +214,83 @@ public final class PortalClient {
         }
     }
 
+    private static final String[] PORTAL_MARKERS = new String[] {
+            "172.19.7.17", "a79.htm", "wlanacip", "wlanacname", "wlanuserip",
+            "drcom", "eportal", "portal/login"
+    };
+
+    public static class LightProbe {
+        public boolean online;
+        public boolean portal;
+    }
+
+    /** Cheap online probe via generate_204 (no redirects, no proxy). */
+    public static LightProbe probeOnlineLight(Network wifi) {
+        LightProbe p = new LightProbe();
+        HttpResult r = httpGet(PortalUrls.PROBE_204_URL, wifi, null, 1800, 2200, false);
+        p.online = r.status == 204;
+        if (!p.online) {
+            String text = ((r.location == null ? "" : r.location) + "\n"
+                    + (r.body == null ? "" : r.body)).toLowerCase(Locale.US);
+            for (String marker : PORTAL_MARKERS) {
+                if (text.contains(marker)) {
+                    p.portal = true;
+                    break;
+                }
+            }
+        }
+        return p;
+    }
+
+    /** Baidu fallback, only consulted when the 204 probe is ambiguous. */
     public static boolean isBaiduReachable(Network wifi) {
         HttpResult r = httpGet(AppConfig.BAIDU_URL, wifi, null, 4000, 5000);
         if (r.status != 200) return false;
         return r.body.toLowerCase(Locale.US).contains("baidu");
+    }
+
+    /**
+     * Periodic online check with transient-failure debounce:
+     * 204 probe -> retry once after 600ms -> portal intercept x2 means offline
+     * -> otherwise one Baidu fallback. Normal online operation never hits Baidu.
+     */
+    public static boolean isOnline(Network wifi) {
+        LightProbe first = probeOnlineLight(wifi);
+        if (first.online) return true;
+        try {
+            Thread.sleep(600L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        LightProbe second = probeOnlineLight(wifi);
+        if (second.online) return true;
+        if (first.portal && second.portal) return false;
+        return isBaiduReachable(wifi);
+    }
+
+    /** Post-login verification: poll generate_204; Baidu only as a rare fallback. */
+    public static boolean verifyOnlineAfterLogin(Network wifi, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(600L, timeoutMs);
+        boolean hadNonPortalFailure = false;
+        while (true) {
+            if (Thread.currentThread().isInterrupted()) return false;
+            LightProbe p = probeOnlineLight(wifi);
+            if (p.online) return true;
+            if (!p.portal) hadNonPortalFailure = true;
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 50L) break;
+            try {
+                Thread.sleep(Math.min(550L, remaining));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        if (hadNonPortalFailure && timeoutMs >= 3000L) {
+            return isBaiduReachable(wifi);
+        }
+        return false;
     }
 
     public static ProbeResult probePortalContext(Network wifi) {

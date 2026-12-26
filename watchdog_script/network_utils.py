@@ -20,6 +20,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -30,6 +31,22 @@ PORTAL_HOST = "172.19.7.17"
 PORTAL_URL = "http://172.19.7.17/"
 CHKSTATUS_URL = "http://172.19.7.17/drcom/chkstatus?callback=dr1001&v=%d&lang=zh"
 PROBE_204_URL = "http://connect.rom.miui.com/generate_204"
+BAIDU_URL = "https://www.baidu.com/"
+
+# Lightweight online probe strategy:
+#   * happy path: one HTTP request to generate_204 (204, zero-byte body)
+#   * single transient failure: retry once after 0.6s before believing offline
+#   * Baidu HTTPS is only a fallback when the 204 probe failed for non-portal
+#     reasons (timeout / 5xx), so normal operation never downloads Baidu HTML
+ONLINE_CONFIRM_DELAY = 0.6
+LIGHT_PROBE_TIMEOUT = 2.0
+BAIDU_FALLBACK_TIMEOUT = 4.0
+POST_LOGIN_VERIFY_TIMEOUT = 4.5
+POST_LOGIN_PROBE_GAP = 0.55
+_PORTAL_MARKERS = (
+    "172.19.7.17", "a79.htm", "wlanacip", "wlanacname", "wlanuserip",
+    "drcom", "eportal", "portal/login",
+)
 
 # Legacy Wi-Fi AC context: ONLY used as the last fallback when the current
 # connection is confirmed to be wireless.  Never used for wired Ethernet.
@@ -525,7 +542,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http_fetch(url, timeout=5.0, headers=None, follow_redirects=False, cookie_jar=None):
+def http_fetch(url, timeout=5.0, headers=None, follow_redirects=False, cookie_jar=None, verify_ssl=True):
     """HTTP GET that always bypasses system proxy (ProxyHandler({})).
 
     Returns dict: status (0 on transport error), headers (lower-case keys),
@@ -538,10 +555,14 @@ def http_fetch(url, timeout=5.0, headers=None, follow_redirects=False, cookie_ja
         ),
         "Accept": "*/*",
         "Accept-Language": "zh-CN,zh;q=0.9",
+        "Accept-Encoding": "identity",
+        "Connection": "close",
     }
     if headers:
         hdrs.update(headers)
     handlers = [urllib.request.ProxyHandler({})]
+    if not verify_ssl:
+        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
     if not follow_redirects:
         handlers.append(_NoRedirectHandler())
     if cookie_jar is not None:
@@ -578,6 +599,98 @@ def probe_generate_204(timeout=2.5):
     res["online_204"] = res.get("status") == 204
     res["location"] = res.get("headers", {}).get("location", "")
     return res
+
+
+def probe_online_light(timeout=LIGHT_PROBE_TIMEOUT):
+    """Cheap online probe.
+
+    A healthy network returns HTTP 204 with an empty body.  When Dr.COM kicks
+    the session, generate_204 is intercepted and returns 302 to the campus
+    portal (or a portal HTML page), which marks ``portal=True``.
+    """
+    res = probe_generate_204(timeout=timeout)
+    status = int(res.get("status") or 0)
+    location = str(res.get("location") or "")
+    body = str(res.get("body") or "")
+    text = (location + "\n" + body).lower()
+    portal = bool(status and status != 204 and any(m in text for m in _PORTAL_MARKERS))
+    return {
+        "online": status == 204,
+        "portal": portal,
+        "status": status,
+        "location": location,
+        "error": res.get("error", ""),
+    }
+
+
+def baidu_reachable(timeout=BAIDU_FALLBACK_TIMEOUT):
+    """Fallback reachability check; only used when the 204 probe is ambiguous."""
+    res = http_fetch(BAIDU_URL, timeout=timeout, headers={"Accept": "*/*"}, verify_ssl=False)
+    return res.get("status") == 200 and "baidu" in str(res.get("body") or "").lower()
+
+
+def check_online_resilient(timeout=LIGHT_PROBE_TIMEOUT, confirm_delay=ONLINE_CONFIRM_DELAY,
+                           baidu_timeout=BAIDU_FALLBACK_TIMEOUT, sleep_fn=None, log_fn=None):
+    """Online check with debounce against transient packet loss.
+
+    1. probe generate_204 (tiny HTTP request, zero-byte 204)
+    2. if it fails, retry once after ~0.6s; one success means ONLINE and no
+       reconnection is triggered
+    3. if both probes were explicitly intercepted by the portal, declare
+       OFFLINE without touching Baidu
+    4. otherwise (timeout/5xx/non-portal response) use one Baidu HTTPS check
+       as a fallback so a Miui 204 endpoint issue never causes a false outage
+    """
+    sleep_fn = sleep_fn or time.sleep
+    first = probe_online_light(timeout=timeout)
+    if first["online"]:
+        return True
+    if sleep_fn:
+        sleep_fn(confirm_delay)
+    second = probe_online_light(timeout=timeout)
+    if second["online"]:
+        if log_fn:
+            log_fn("transient probe failure ignored: confirmation probe returned 204")
+        return True
+    if first["portal"] and second["portal"]:
+        if log_fn:
+            log_fn("portal intercept confirmed by two 204 probes -> offline")
+        return False
+    ok = baidu_reachable(timeout=baidu_timeout)
+    if log_fn:
+        log_fn("204 probe ambiguous (status=%s); baidu fallback online=%s"
+               % (second.get("status"), ok))
+    return ok
+
+
+def verify_online_after_login(timeout_seconds=POST_LOGIN_VERIFY_TIMEOUT, sleep_fn=None,
+                              cancel_fn=None):
+    """Post-login verification using the lightweight 204 probe.
+
+    Polls generate_204 until it returns 204 (the real proof that the session
+    is authorized and internet works).  Baidu is only consulted once at the
+    end when every probe failed for non-portal reasons (e.g. probe endpoint
+    temporarily unreachable), never in the normal polling loop.
+    """
+    sleep_fn = sleep_fn or time.sleep
+    deadline = time.time() + max(0.6, float(timeout_seconds))
+    had_non_portal_failure = False
+    while True:
+        if cancel_fn and cancel_fn():
+            return False
+        remaining = max(0.5, deadline - time.time())
+        probe = probe_online_light(timeout=min(LIGHT_PROBE_TIMEOUT, remaining))
+        if probe["online"]:
+            return True
+        if not probe["portal"]:
+            had_non_portal_failure = True
+        remaining = deadline - time.time()
+        if remaining <= 0.05:
+            break
+        sleep_fn(min(POST_LOGIN_PROBE_GAP, remaining))
+    if had_non_portal_failure and float(timeout_seconds) >= 3.0:
+        return baidu_reachable(timeout=3.0)
+    return False
 
 
 def portal_reachable(timeout=2.0):

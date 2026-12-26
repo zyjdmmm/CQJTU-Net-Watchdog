@@ -98,6 +98,16 @@ export interface PortalProbe {
   portalStatus: number;
 }
 
+export interface LightProbe {
+  online: boolean;
+  portal: boolean;
+}
+
+const PORTAL_MARKERS: string[] = [
+  '172.19.7.17', 'a79.htm', 'wlanacip', 'wlanacname', 'wlanuserip',
+  'drcom', 'eportal', 'portal/login'
+];
+
 export interface ChkStatus {
   parsed: boolean;
   online: boolean;
@@ -499,6 +509,7 @@ export function bodyToString(resp: rcp.Response): string {
 
 export class PortalClient {
   private static session: rcp.Session | null = null;
+  private static lightSession: rcp.Session | null = null;
 
   private static getSession(): rcp.Session {
     if (PortalClient.session === null) {
@@ -517,6 +528,25 @@ export class PortalClient {
       PortalClient.session = rcp.createSession(config);
     }
     return PortalClient.session;
+  }
+
+  private static getLightSession(): rcp.Session {
+    if (PortalClient.lightSession === null) {
+      const config: rcp.SessionConfiguration = {
+        requestConfiguration: {
+          transfer: {
+            autoRedirect: false,
+            timeout: {
+              connectMs: 1800,
+              transferMs: 2500
+            }
+          },
+          proxy: 'no-proxy'
+        }
+      };
+      PortalClient.lightSession = rcp.createSession(config);
+    }
+    return PortalClient.lightSession;
   }
 
   private static buildRequest(url: string, referer: string = ''): rcp.Request {
@@ -550,7 +580,37 @@ export class PortalClient {
     }
   }
 
-  static async checkOnline(): Promise<boolean> {
+  static async probeOnlineLight(): Promise<LightProbe> {
+    const result: LightProbe = { online: false, portal: false };
+    try {
+      const resp = await PortalClient.getLightSession().fetch(PortalClient.buildRequest(PROBE_204_URL));
+      result.online = resp.statusCode === 204;
+      if (!result.online) {
+        const locRaw = resp.headers['location'];
+        let location = '';
+        if (typeof locRaw === 'string') {
+          location = locRaw;
+        } else if (Array.isArray(locRaw)) {
+          const arr = locRaw as string[];
+          if (arr.length > 0) {
+            location = arr[0];
+          }
+        }
+        const text = (location + '\n' + bodyToString(resp)).toLowerCase();
+        for (let i = 0; i < PORTAL_MARKERS.length; i++) {
+          if (text.indexOf(PORTAL_MARKERS[i]) >= 0) {
+            result.portal = true;
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      return result;
+    }
+    return result;
+  }
+
+  static async checkBaiduOnline(): Promise<boolean> {
     try {
       const resp = await PortalClient.getSession().fetch(PortalClient.buildRequest(BAIDU_URL));
       if (resp.statusCode !== 200) {
@@ -561,6 +621,45 @@ export class PortalClient {
     } catch (e) {
       return false;
     }
+  }
+
+  static async checkOnline(): Promise<boolean> {
+    const first = await PortalClient.probeOnlineLight();
+    if (first.online) {
+      return true;
+    }
+    await sleep(600);
+    const second = await PortalClient.probeOnlineLight();
+    if (second.online) {
+      return true;
+    }
+    if (first.portal && second.portal) {
+      return false;
+    }
+    return await PortalClient.checkBaiduOnline();
+  }
+
+  static async verifyOnlineAfterLogin(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + Math.max(600, timeoutMs);
+    let hadNonPortalFailure = false;
+    while (true) {
+      const probe = await PortalClient.probeOnlineLight();
+      if (probe.online) {
+        return true;
+      }
+      if (!probe.portal) {
+        hadNonPortalFailure = true;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 50) {
+        break;
+      }
+      await sleep(Math.min(550, remaining));
+    }
+    if (hadNonPortalFailure && timeoutMs >= 3000) {
+      return await PortalClient.checkBaiduOnline();
+    }
+    return false;
   }
 
   static async logout(ip: string): Promise<boolean> {
@@ -636,13 +735,10 @@ export class PortalClient {
         await sleep(400);
         resp = await PortalClient.login(config, ip, candidate.acIp, candidate.acName);
       }
-      const waitMs = parseResultCode(resp.body) === 1 ? 3500 : 1200;
-      const waitUntil = Math.min(deadline, Date.now() + waitMs);
-      while (Date.now() < waitUntil) {
-        if (await PortalClient.checkOnline()) {
-          return true;
-        }
-        await sleep(600);
+      const verifyFor = Math.min(parseResultCode(resp.body) === 1 ? 4500 : 1000,
+        Math.max(500, deadline - Date.now()));
+      if (await PortalClient.verifyOnlineAfterLogin(verifyFor)) {
+        return true;
       }
     }
     return await PortalClient.checkOnline();

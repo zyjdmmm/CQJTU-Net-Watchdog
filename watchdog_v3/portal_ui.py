@@ -17,6 +17,7 @@ import urllib.request
 import websocket
 
 import config_store
+import network_utils as net
 
 SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Logs, Edge profile and browser evidence live in the per-user data directory,
@@ -60,17 +61,9 @@ def _opener_no_proxy(ssl_unverified=False):
 
 
 def check_online(timeout=5.0):
-    """Real reachability test through ProxyHandler({}). Only this counts as restored."""
-    req = urllib.request.Request(
-        BAIDU_URL,
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-    )
-    try:
-        with _opener_no_proxy(ssl_unverified=True).open(req, timeout=timeout) as resp:
-            body = resp.read(4096).decode("utf-8", "ignore").lower()
-            return resp.status == 200 and "baidu" in body
-    except Exception:
-        return False
+    """Resilient reachability test: generate_204 first, Baidu only as fallback."""
+    probe_timeout = min(net.LIGHT_PROBE_TIMEOUT, max(0.8, float(timeout)))
+    return net.check_online_resilient(timeout=probe_timeout)
 
 
 class CDPError(Exception):

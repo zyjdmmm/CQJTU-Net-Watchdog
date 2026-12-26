@@ -13,7 +13,7 @@
   cqjtu-net-watchdog about         查看项目地址与文件位置
   cqjtu-net-watchdog logout        手动注销（不会记入运营商断线日志）
   cqjtu-net-watchdog start|stop|restart
-  cqjtu-net-watchdog reconnect     手动恢复（chkstatus -> 条件注销 -> 动态 AC 登录 -> 验证百度）
+  cqjtu-net-watchdog reconnect     手动恢复（chkstatus -> 条件注销 -> 动态 AC 登录 -> 验证网络）
   cqjtu-net-watchdog once          执行一次检测，离线则自动恢复
   cqjtu-net-watchdog uninstall     卸载 systemd 服务与命令（保留配置）
   cqjtu-net-watchdog run           前台运行看门狗（systemd 使用）
@@ -40,7 +40,7 @@ from pathlib import Path
 
 APP_NAME = "重庆交通大学网络看门狗"
 EDITION = "Linux 版"
-VERSION = "2.5"
+VERSION = "2.6"
 PROJECT_URL = "https://github.com/zyjdmmm/CQJTU-Net-Watchdog"
 DISCONNECT_LOG_HEADER = "# 运营商主动断线日志（仅记录看门狗运行期间、网络链路正常但被运营商断开的时刻）\n"
 
@@ -75,6 +75,18 @@ FAIL_RETRY_INTERVAL = 5.0
 LOGIN_VERIFY_TIMEOUT = 25.0
 LOGIN_RESULT_WAIT = 8.0
 HTTP_TIMEOUT = 5.0
+# Lightweight online probe strategy: generate_204 first (zero-byte 204),
+# retry once after 0.6s before believing offline, Baidu HTTPS only as a
+# fallback when the 204 probe fails for non-portal reasons.
+LIGHT_PROBE_TIMEOUT = 2.0
+ONLINE_CONFIRM_DELAY = 0.6
+BAIDU_FALLBACK_TIMEOUT = 4.0
+POST_LOGIN_VERIFY_TIMEOUT = 4.5
+POST_LOGIN_PROBE_GAP = 0.55
+_PORTAL_MARKERS = (
+    "172.19.7.17", "a79.htm", "wlanacip", "wlanacname", "wlanuserip",
+    "drcom", "eportal", "portal/login",
+)
 
 ISP_CHOICES = (
     ("telecom", "电信", "@telecom"),
@@ -556,7 +568,12 @@ def ensure_wifi_connected(ssid=None):
 # --------------------------------------------------------------------------
 def http_get_response(url, timeout=HTTP_TIMEOUT, referer=None, follow_redirects=True):
     """HTTP GET with mandatory ProxyHandler({}); returns status/headers/location/body."""
-    headers = {"User-Agent": UA, "Accept": "*/*"}
+    headers = {
+        "User-Agent": UA,
+        "Accept": "*/*",
+        "Accept-Encoding": "identity",
+        "Connection": "close",
+    }
     if referer:
         headers["Referer"] = referer
     req = urllib.request.Request(url, headers=headers)
@@ -594,9 +611,55 @@ def http_get(url, timeout=HTTP_TIMEOUT, referer=None):
     return res["status"], (res["body"] or res["error"])
 
 
-def check_online(timeout=HTTP_TIMEOUT):
+def baidu_reachable(timeout=BAIDU_FALLBACK_TIMEOUT):
     res = http_get_response(BAIDU_URL, timeout=timeout)
     return res["status"] == 200 and "baidu" in (res["body"] or "").lower()
+
+
+def probe_online_light(timeout=LIGHT_PROBE_TIMEOUT):
+    """Cheap online probe via generate_204 (no redirects, no proxy)."""
+    res = http_get_response(PROBE_204_URL, timeout=timeout, follow_redirects=False)
+    status = int(res.get("status") or 0)
+    location = str(res.get("location") or "")
+    body = str(res.get("body") or "")
+    text = (location + "\n" + body).lower()
+    portal = bool(status and status != 204 and any(m in text for m in _PORTAL_MARKERS))
+    return {"online": status == 204, "portal": portal, "status": status}
+
+
+def check_online(timeout=HTTP_TIMEOUT):
+    """Resilient online check: 204 -> confirm retry -> rare Baidu fallback."""
+    probe_timeout = min(LIGHT_PROBE_TIMEOUT, max(0.8, float(timeout)))
+    first = probe_online_light(timeout=probe_timeout)
+    if first["online"]:
+        return True
+    time.sleep(ONLINE_CONFIRM_DELAY)
+    second = probe_online_light(timeout=probe_timeout)
+    if second["online"]:
+        return True
+    if first["portal"] and second["portal"]:
+        return False
+    return baidu_reachable(timeout=BAIDU_FALLBACK_TIMEOUT)
+
+
+def verify_online_after_login(timeout_seconds=POST_LOGIN_VERIFY_TIMEOUT):
+    """Poll generate_204 after a login attempt; Baidu only as final fallback."""
+    deadline = time.time() + max(0.6, float(timeout_seconds))
+    had_non_portal_failure = False
+    while True:
+        remaining = max(0.5, deadline - time.time())
+        probe = probe_online_light(timeout=min(LIGHT_PROBE_TIMEOUT, remaining))
+        if probe["online"]:
+            return True
+        if not probe["portal"]:
+            had_non_portal_failure = True
+        remaining = deadline - time.time()
+        if remaining <= 0.05:
+            break
+        time.sleep(min(POST_LOGIN_PROBE_GAP, remaining))
+    if had_non_portal_failure and float(timeout_seconds) >= 3.0:
+        return baidu_reachable(timeout=3.0)
+    return False
 
 
 def redact_url(url):
@@ -878,7 +941,7 @@ _CONFLICT_RE = re.compile(
 
 
 def recover_once(cfg, log_prefix="recover"):
-    """chkstatus -> conditional logout only for fake-online -> dynamic AC login -> baidu."""
+    """chkstatus -> conditional logout only for fake-online -> dynamic AC login -> verify 204."""
     begin = time.time()
     ctx = prepare_network(cfg)
     portal_ctx = {}
@@ -912,7 +975,7 @@ def recover_once(cfg, log_prefix="recover"):
     fake_online = bool(chk.get("parsed") and chk.get("online"))
     logged_out = False
     if fake_online:
-        log("%s: portal reports ONLINE but baidu unreachable -> fake session, logout first" % log_prefix)
+        log("%s: portal reports ONLINE but internet unreachable -> fake session, logout first" % log_prefix)
         try:
             portal_logout(ip, portal_ctx.get("ac_ip") or "", portal_ctx.get("ac_name") or "")
             logged_out = True
@@ -947,18 +1010,16 @@ def recover_once(cfg, log_prefix="recover"):
                 log("%s: logout exception %r" % (log_prefix, exc))
             time.sleep(0.4)
             status, body, obj = portal_login(cfg, ip, ac_ip, ac_name)
-        wait = 3.5 if obj.get("result") == 1 else 1.2
-        verify_until = min(deadline, time.time() + wait)
-        while time.time() < verify_until:
-            if check_online(timeout=4.0):
-                log("%s: SUCCESS - baidu reachable (source=%s ac_ip=%s)" % (
-                    log_prefix, source, ac_ip or "(empty)"))
-                return True
-            time.sleep(0.6)
+        wait = POST_LOGIN_VERIFY_TIMEOUT if obj.get("result") == 1 else 1.0
+        verify_for = min(wait, max(0.5, deadline - time.time()))
+        if verify_online_after_login(verify_for):
+            log("%s: SUCCESS - network reachable via 204 probe (source=%s ac_ip=%s)" % (
+                log_prefix, source, ac_ip or "(empty)"))
+            return True
     if check_online(timeout=4.0):
-        log("%s: SUCCESS - baidu reachable" % log_prefix)
+        log("%s: SUCCESS - network reachable" % log_prefix)
         return True
-    log("%s: FAILED - baidu still unreachable after %.0fs" % (log_prefix, LOGIN_VERIFY_TIMEOUT))
+    log("%s: FAILED - network still unreachable after %.0fs" % (log_prefix, LOGIN_VERIFY_TIMEOUT))
     return False
 
 
@@ -1068,7 +1129,7 @@ def run_daemon():
                 runtime["recoveries"] = int(runtime.get("recoveries") or 0) + 1
                 runtime["recovered_at"] = now_iso(checked_at)
                 notify("网络已恢复", "校园网已重新连接，现在可以正常上网。", "normal")
-                log("network RECOVERED; baidu reachable; ip=%s" % ip)
+                log("network RECOVERED; network reachable; ip=%s" % ip)
                 outage_announced = False
                 outage_since = None
                 last_logged_state = "online"
@@ -1508,11 +1569,11 @@ def cmd_once(_args):
         print("尚未配置账号，请先运行：cqjtu-net-watchdog setup")
         return 1
     if check_online(timeout=5.0):
-        print("在线：https://www.baidu.com 可达。")
+        print("在线：网络连接正常。")
         return 0
     print("检测到离线，开始检查门户状态并按需注销/登录 ...")
     ok = recover_once(cfg, "once")
-    print("结果：%s" % ("已恢复，百度可达。" if ok else "恢复失败，请查看日志或稍后重试。"))
+    print("结果：%s" % ("已恢复，网络连接正常。" if ok else "恢复失败，请查看日志或稍后重试。"))
     return 0 if ok else 1
 
 
@@ -1521,9 +1582,9 @@ def cmd_reconnect(_args):
     if not config_configured(cfg):
         print("尚未配置账号，请先运行：cqjtu-net-watchdog setup")
         return 1
-    print("手动重连：检查门户状态 -> 必要时注销 -> 动态 AC 登录 -> 验证百度 ...")
+    print("手动重连：检查门户状态 -> 必要时注销 -> 动态 AC 登录 -> 验证网络 ...")
     ok = recover_once(cfg, "manual")
-    print("结果：%s" % ("已恢复，百度可达。" if ok else "恢复失败；请查看 cqjtu-net-watchdog logs。"))
+    print("结果：%s" % ("已恢复，网络连接正常。" if ok else "恢复失败；请查看 cqjtu-net-watchdog logs。"))
     return 0 if ok else 1
 
 
@@ -1558,13 +1619,10 @@ def cmd_login(_args):
         print("尝试 AC 候选：%s（ip=%s，ac_ip=%s）" % (
             source, ip, ac_ip or "(空)"))
         portal_login(cfg, ip, ac_ip, ac_name)
-        deadline = time.time() + 3.5
-        while time.time() < deadline:
-            if check_online(timeout=4.0):
-                print("登录成功：百度可达。")
-                return 0
-            time.sleep(0.6)
-    print("所有 AC 候选均未通过百度验证。")
+        if verify_online_after_login(POST_LOGIN_VERIFY_TIMEOUT):
+            print("登录成功：网络连接正常。")
+            return 0
+    print("所有 AC 候选均未通过网络验证。")
     return 1
 
 
@@ -1591,9 +1649,9 @@ def build_parser():
     sub.add_parser("about", help="查看项目地址与文件位置")
     sub.add_parser("run", help="前台运行看门狗（systemd 使用）")
     sub.add_parser("once", help="检测一次，离线则自动恢复")
-    sub.add_parser("reconnect", help="立即执行一次条件注销 -> 动态 AC 登录 -> 验证百度")
+    sub.add_parser("reconnect", help="立即执行一次条件注销 -> 动态 AC 登录 -> 验证网络")
     sub.add_parser("logout", help="仅执行门户注销")
-    sub.add_parser("login", help="仅执行门户登录并验证百度")
+    sub.add_parser("login", help="仅执行门户登录并验证网络")
     return p
 
 
