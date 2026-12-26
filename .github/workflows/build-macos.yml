@@ -1,0 +1,32 @@
+name: build-macos
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "macos_app/**"
+      - ".github/workflows/build-macos.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run core tests
+        working-directory: macos_app
+        run: swift test
+
+      - name: Build universal app bundle
+        run: bash macos_app/build_macos.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CQJTU-Net-Watchdog-macOS
+          path: macos_app/dist/CQJTU-Net-Watchdog-v2.5-macOS.zip
+          if-no-files-found: error
