@@ -63,7 +63,7 @@
           <div class="row-icon">1</div>
           <div class="row-main">
             <div class="row-title">通知权限 <span id="notifTag" class="tag warn">检查中</span></div>
-            <div class="row-sub">前台服务通知常驻状态栏，状态图标随网络状态变化；断线和自动恢复时还会弹出通知。</div>
+            <div class="row-sub">前台服务通知常驻状态栏；若被设为“不重要”或关闭，这里会显示未开启。小米/澎湃OS 若把通知收进“不重要通知”，请点“通知设置”改回重要。</div>
           </div>
           <button id="btnNotif" class="mini-btn" type="button">开启通知</button>
         </div>
@@ -71,7 +71,7 @@
           <div class="row-icon">2</div>
           <div class="row-main">
             <div class="row-title">电池优化 <span id="batteryTag" class="tag warn">检查中</span></div>
-            <div class="row-sub">设为“不限制”可避免息屏后系统限制后台联网和自动重连。</div>
+            <div class="row-sub">设为“不限制”后，看门狗会保持后台唤醒并持续检测；息屏或切到后台时 Wi-Fi 断连也会立即提醒并尝试恢复。</div>
           </div>
           <button id="btnBattery" class="mini-btn" type="button">设为不限制</button>
         </div>
@@ -131,7 +131,7 @@
         </div>
         <div class="help-card">
           <h3>保持后台运行</h3>
-          <p>允许通知，并把电池优化设为“不限制”，部分手机还要允许自启动和后台运行。请勿在最近任务中划掉本应用。</p>
+          <p>允许通知（不要把通知设为“不重要”或关闭），并把电池优化设为“不限制”，部分手机还要允许自启动和后台运行。请勿在最近任务中划掉本应用。</p>
         </div>
         <div class="help-card">
           <h3>手动兜底</h3>

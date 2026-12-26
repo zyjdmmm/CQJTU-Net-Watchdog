@@ -97,8 +97,10 @@
     var notifOk = !!st.notificationEnabled;
     setTag("notifTag", notifOk, "已开启", "未开启");
     var btnNotif = $("btnNotif");
-    btnNotif.disabled = notifOk;
-    btnNotif.textContent = notifOk ? "已开启" : "开启通知";
+    // Keep this button always clickable so MIUI/HyperOS users can open the
+    // notification page and mark the app's notifications as important again.
+    btnNotif.disabled = false;
+    btnNotif.textContent = notifOk ? "通知设置" : "开启通知";
 
     var batteryOk = !!st.batteryIgnored;
     setTag("batteryTag", batteryOk, "不限制", "未设置");

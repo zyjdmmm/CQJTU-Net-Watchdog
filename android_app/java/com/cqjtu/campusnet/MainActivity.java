@@ -3,8 +3,8 @@ package com.cqjtu.campusnet;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.NotificationManager;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
@@ -35,6 +35,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Ensure both notification channels exist before the WebView asks for status,
+        // so the status tag is accurate even before the service is started.
+        WatchdogService.ensureNotificationChannels(this);
         try {
             getWindow().setStatusBarColor(Color.parseColor("#EEF5FF"));
             getWindow().setNavigationBarColor(Color.parseColor("#F3F7FC"));
@@ -83,6 +86,10 @@ public class MainActivity extends Activity {
         // restarts the foreground service if the system had killed it.
         if (AppConfig.isConfigured(this) && AppConfig.wantRunning(this) && !WatchdogState.running) {
             startServiceAction(WatchdogService.ACTION_START);
+        }
+        if (webView != null) {
+            webView.evaluateJavascript(
+                    "window.__refreshFromNative && window.__refreshFromNative()", null);
         }
     }
 
@@ -202,12 +209,8 @@ public class MainActivity extends Activity {
                 o.put("lastCheck", WatchdogState.lastCheck);
                 o.put("lastRecover", WatchdogState.lastRecover);
 
-                boolean notifications = true;
-                try {
-                    NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                    notifications = nm == null || nm.areNotificationsEnabled();
-                } catch (Throwable ignored) {}
-                o.put("notificationEnabled", notifications);
+                o.put("notificationEnabled",
+                        WatchdogService.areNotificationsReady(MainActivity.this));
 
                 boolean batteryIgnored = false;
                 try {
@@ -215,7 +218,14 @@ public class MainActivity extends Activity {
                     batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
                 } catch (Throwable ignored) {}
                 o.put("batteryIgnored", batteryIgnored);
-                o.put("version", "2.0");
+                String version = "2.3";
+                try {
+                    PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                    if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
+                        version = pi.versionName;
+                    }
+                } catch (Throwable ignored) {}
+                o.put("version", version);
                 return o.toString();
             } catch (Throwable t) {
                 Log.e(TAG, "getStatus failed: " + t);
@@ -302,6 +312,18 @@ public class MainActivity extends Activity {
         public String openNotificationSettings() {
             runOnUiThread(() -> {
                 try {
+                    boolean appAllowed = WatchdogService.areAppNotificationsAllowed(MainActivity.this);
+                    String degradedChannel =
+                            WatchdogService.firstDegradedNotificationChannel(MainActivity.this);
+                    if (appAllowed && !degradedChannel.isEmpty()
+                            && Build.VERSION.SDK_INT >= 26) {
+                        Intent channelIntent =
+                                new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+                        channelIntent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                        channelIntent.putExtra(Settings.EXTRA_CHANNEL_ID, degradedChannel);
+                        startActivity(channelIntent);
+                        return;
+                    }
                     Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
                     i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
                     startActivity(i);

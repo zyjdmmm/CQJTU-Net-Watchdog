@@ -1,5 +1,6 @@
 package com.cqjtu.campusnet;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -7,15 +8,21 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.util.Log;
 
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -32,7 +39,8 @@ public class WatchdogService extends Service {
     public static final String ACTION_START = "com.cqjtu.campusnet.action.START";
     public static final String ACTION_STOP = "com.cqjtu.campusnet.action.STOP";
     public static final String ACTION_RECONNECT = "com.cqjtu.campusnet.action.RECONNECT";
-    public static final String CHANNEL_ID = "campusnet_watchdog";
+    public static final String CHANNEL_ID = "campusnet_watchdog_status_v2";
+    public static final String LEGACY_CHANNEL_ID = "campusnet_watchdog";
     public static final String ALERT_CHANNEL_ID = "campusnet_watchdog_alerts";
     public static final int NOTIFICATION_ID = 1001;
     public static final int ALERT_NOTIFICATION_ID = 1002;
@@ -42,8 +50,12 @@ public class WatchdogService extends Service {
     private ScheduledExecutorService executor;
     private ConnectivityManager connectivityManager;
     private NotificationManager notificationManager;
+    private ConnectivityManager.NetworkCallback wifiNetworkCallback;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private volatile boolean stopping = false;
     private volatile boolean outageAlertShown = false;
+    private volatile boolean lastWifiValidated = false;
 
     @Override
     public void onCreate() {
@@ -56,13 +68,15 @@ public class WatchdogService extends Service {
         WatchdogState.lastRecover = "--";
         WatchdogState.update("starting", "启动中", "正在启动看门狗...", false, "");
         startForegroundCompat(buildNotification());
-        Log.i(TAG, "service created");
+        acquireKeepAliveLocks();
+        Log.i(TAG, "service created; keep-alive locks acquired");
 
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "campusnet-watchdog");
             t.setDaemon(true);
             return t;
         });
+        registerWifiCallback();
         executor.scheduleWithFixedDelay(this::checkOnce, 0L, CHECK_INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
 
@@ -74,10 +88,14 @@ public class WatchdogService extends Service {
             stopWatchdog();
             return START_NOT_STICKY;
         }
+        // Re-assert CPU/Wi-Fi keep-alive in case the service was restarted by the system.
+        acquireKeepAliveLocks();
         if (ACTION_RECONNECT.equals(action)) {
             Log.i(TAG, "manual reconnect action received");
             if (executor != null && !executor.isShutdown()) {
-                executor.execute(this::manualRecover);
+                try {
+                    executor.execute(this::manualRecover);
+                } catch (RejectedExecutionException ignored) {}
             }
             return START_STICKY;
         }
@@ -91,9 +109,11 @@ public class WatchdogService extends Service {
     public void onDestroy() {
         stopping = true;
         WatchdogState.setStopped();
+        unregisterWifiCallback();
         if (executor != null) {
             executor.shutdownNow();
         }
+        releaseKeepAliveLocks();
         Log.i(TAG, "service destroyed");
         super.onDestroy();
     }
@@ -106,10 +126,12 @@ public class WatchdogService extends Service {
     private void stopWatchdog() {
         stopping = true;
         AppConfig.setWantRunning(this, false);
+        unregisterWifiCallback();
         if (executor != null) {
             executor.shutdownNow();
         }
         WatchdogState.setStopped();
+        releaseKeepAliveLocks();
         try {
             if (Build.VERSION.SDK_INT >= 24) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -120,15 +142,154 @@ public class WatchdogService extends Service {
         stopSelf();
     }
 
-    private void createNotificationChannel() {
+    /**
+     * Hold a partial wake lock and a Wi-Fi lock while the watchdog is running.
+     * Without these the CPU/Wi-Fi can sleep in the background even when the user
+     * whitelists the app from battery optimization, so the 5-second poll freezes.
+     */
+    private void acquireKeepAliveLocks() {
         try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
+                            "CampusNetWatchdog:watchdog");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire();
+                Log.i(TAG, "partial wakelock acquired");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "acquire wakelock failed: " + t);
+        }
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= 29
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "CampusNetWatchdog:wifi");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+                Log.i(TAG, "wifi lock acquired");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "acquire wifi lock failed: " + t);
+        }
+    }
+
+    private void releaseKeepAliveLocks() {
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+                Log.i(TAG, "wifi lock released");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "release wifi lock failed: " + t);
+        }
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+                Log.i(TAG, "partial wakelock released");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "release wakelock failed: " + t);
+        }
+    }
+
+    private void registerWifiCallback() {
+        if (connectivityManager == null) return;
+        try {
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            wifiNetworkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    Log.i(TAG, "wifi callback: available");
+                    triggerImmediateCheck("wifi_available");
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    Log.i(TAG, "wifi callback: lost");
+                    triggerImmediateCheck("wifi_lost");
+                }
+
+                @Override
+                public void onUnavailable() {
+                    Log.i(TAG, "wifi callback: unavailable");
+                    triggerImmediateCheck("wifi_unavailable");
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    boolean validated = caps != null
+                            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                    if (validated != lastWifiValidated) {
+                        lastWifiValidated = validated;
+                        Log.i(TAG, "wifi callback: validated=" + validated);
+                        triggerImmediateCheck(validated ? "wifi_validated" : "wifi_unvalidated");
+                    }
+                }
+            };
+            connectivityManager.registerNetworkCallback(request, wifiNetworkCallback);
+            Log.i(TAG, "wifi network callback registered");
+        } catch (Throwable t) {
+            wifiNetworkCallback = null;
+            Log.w(TAG, "register wifi callback failed: " + t);
+        }
+    }
+
+    private void unregisterWifiCallback() {
+        if (connectivityManager != null && wifiNetworkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(wifiNetworkCallback);
+            } catch (Throwable ignored) {}
+        }
+        wifiNetworkCallback = null;
+    }
+
+    private void triggerImmediateCheck(String reason) {
+        if (stopping || !WatchdogState.running) return;
+        final ScheduledExecutorService ex = executor;
+        if (ex == null || ex.isShutdown()) return;
+        try {
+            ex.execute(() -> {
+                Log.i(TAG, "network event check: " + reason);
+                checkOnce();
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
+    private void createNotificationChannel() {
+        createNotificationChannels(notificationManager);
+    }
+
+    /** Creates the two channels and removes the old low-importance status channel. */
+    static void createNotificationChannels(NotificationManager nm) {
+        if (nm == null) return;
+        try {
+            // DEFAULT + silent keeps the foreground notification in the status bar.
+            // Any user downgrade to "not important"/silent lowers the importance below
+            // DEFAULT, which lets the app report the real notification state.
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "重庆交通大学网络看门狗状态", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL_ID, "重庆交通大学网络看门狗状态",
+                    NotificationManager.IMPORTANCE_DEFAULT);
             channel.setDescription("常驻显示当前网络状态，并在断线时自动恢复");
             channel.setShowBadge(false);
             channel.enableVibration(false);
+            channel.enableLights(false);
             channel.setSound(null, null);
-            notificationManager.createNotificationChannel(channel);
+            nm.createNotificationChannel(channel);
 
             NotificationChannel alerts = new NotificationChannel(
                     ALERT_CHANNEL_ID, "断线与恢复通知", NotificationManager.IMPORTANCE_HIGH);
@@ -136,10 +297,91 @@ public class WatchdogService extends Service {
             alerts.setShowBadge(true);
             alerts.enableVibration(true);
             alerts.setVibrationPattern(new long[] {0L, 120L});
-            notificationManager.createNotificationChannel(alerts);
+            nm.createNotificationChannel(alerts);
+
+            // v2.2 used IMPORTANCE_LOW for the status channel. Remove the stale
+            // channel so upgraded installs get one clean, consistent channel.
+            try {
+                nm.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+            } catch (Throwable ignored) {}
         } catch (Throwable t) {
-            Log.w(TAG, "createChannel failed: " + t);
+            Log.w(TAG, "createChannels failed: " + t);
         }
+    }
+
+    static void ensureNotificationChannels(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            createNotificationChannels(nm);
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureNotificationChannels failed: " + t);
+        }
+    }
+
+    static boolean areAppNotificationsAllowed(Context ctx) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+            NotificationManager nm = (NotificationManager) ctx.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm != null && nm.areNotificationsEnabled();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * True only when app-level notifications are allowed AND both channels are at
+     * least DEFAULT importance. A channel swiped to "not important"/silent or
+     * turned off has importance LOW/MIN/NONE and is therefore treated as disabled.
+     */
+    static boolean areNotificationsReady(Context ctx) {
+        try {
+            if (!areAppNotificationsAllowed(ctx)) return false;
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationManager nm = (NotificationManager) ctx.getApplicationContext()
+                        .getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm == null) return false;
+                NotificationChannel status = nm.getNotificationChannel(CHANNEL_ID);
+                if (status == null
+                        || status.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) {
+                    return false;
+                }
+                NotificationChannel alerts = nm.getNotificationChannel(ALERT_CHANNEL_ID);
+                if (alerts == null
+                        || alerts.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Returns the first degraded channel id, or "" when both channels are acceptable. */
+    static String firstDegradedNotificationChannel(Context ctx) {
+        try {
+            if (Build.VERSION.SDK_INT < 26) return "";
+            NotificationManager nm = (NotificationManager) ctx.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return "";
+            NotificationChannel status = nm.getNotificationChannel(CHANNEL_ID);
+            if (status != null
+                    && status.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) {
+                return CHANNEL_ID;
+            }
+            NotificationChannel alerts = nm.getNotificationChannel(ALERT_CHANNEL_ID);
+            if (alerts != null
+                    && alerts.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) {
+                return ALERT_CHANNEL_ID;
+            }
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     private void sendAlertNotification(String title, String text, String state) {
