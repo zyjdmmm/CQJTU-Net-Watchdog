@@ -11,8 +11,7 @@ import {
   LogEntry,
   WatchdogEngine,
   WatchdogSnapshot,
-  formatClock,
-  formatTime
+  formatClock
 } from '../service/WatchdogEngine';
 
 const COLOR_BLUE: string = '#2168E8';
@@ -205,7 +204,6 @@ struct Index {
       }
       .width('100%')
       .layoutWeight(1)
-      .align(Alignment.Top)
       .backgroundColor(COLOR_BG)
     }
     .width('100%')

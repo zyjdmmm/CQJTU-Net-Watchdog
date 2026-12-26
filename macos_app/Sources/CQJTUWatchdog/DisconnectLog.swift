@@ -79,6 +79,6 @@ enum DisconnectLog {
             let detail = String(parts[2])
             entries.append(DisconnectEntry(id: line, time: time, detail: detail))
         }
-        return entries.reversed()
+        return Array(entries.reversed())
     }
 }
