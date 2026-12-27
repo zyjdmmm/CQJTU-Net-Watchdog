@@ -106,6 +106,19 @@ public final class AppConfig {
                 .edit().putBoolean("want_running", value).apply();
     }
 
+    /** User-controlled keep-alive switch. Defaults to true so upgraded installs with
+     *  an existing battery exemption stay enabled; effective only when the system
+     *  battery optimization exemption is also granted. */
+    public static boolean isKeepAliveEnabled(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean("keep_alive_enabled", true);
+    }
+
+    public static void setKeepAliveEnabled(Context ctx, boolean value) {
+        ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean("keep_alive_enabled", value).apply();
+    }
+
     public static String normalizeIsp(String isp) {
         if (isp == null) return DEFAULT_ISP;
         String v = isp.trim().toLowerCase();

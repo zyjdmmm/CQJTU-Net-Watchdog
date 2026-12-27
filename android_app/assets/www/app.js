@@ -171,8 +171,8 @@
     if (keepAliveSwitch) keepAliveSwitch.checked = keepAliveReady;
     if (keepAliveHint) {
       keepAliveHint.textContent = keepAliveReady
-        ? "已解除电池优化；亮屏时持续检测，息屏后自动暂停省电，点亮屏幕后自动恢复。"
-        : "打开右侧开关，在系统弹窗点一次“允许”即可；亮屏时持续检测，息屏后自动暂停省电。";
+        ? "已开启后台保活；亮屏时持续检测，息屏后自动暂停省电，点亮屏幕后自动恢复。"
+        : "打开右侧开关，在系统弹窗点一次“允许”即可开启；关闭无需进入系统设置。";
     }
     if (keepAliveSeen && keepAliveLast === false && keepAliveReady) {
       toast("后台保活已开启");
@@ -286,13 +286,14 @@
           setTimeout(refresh, 900);
         }
       } else {
-        var res2 = parseJson(bridge.openBatterySettings(), {});
+        var res2 = parseJson(bridge.disableKeepAlive(), {});
         if (res2.ok === false) {
-          toast(res2.error || "无法打开系统设置", true);
-        } else {
-          toast("如需关闭，请在系统设置中修改");
+          this.checked = true;
+          toast(res2.error || "关闭失败", true);
+          return;
         }
-        setTimeout(refresh, 500);
+        toast("已关闭后台保活");
+        setTimeout(refresh, 150);
       }
     });
     $("togglePwd").addEventListener("click", function () {

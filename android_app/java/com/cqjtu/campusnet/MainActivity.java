@@ -83,8 +83,8 @@ public class MainActivity extends Activity {
         super.onResume();
         if (webView != null) webView.onResume();
         // If the user left the watchdog running, opening the app or returning to it
-        // restarts the foreground service if the system had killed it.
-        if (AppConfig.isConfigured(this) && AppConfig.wantRunning(this) && !WatchdogState.running) {
+        // restarts or resyncs the foreground service (e.g. after the battery dialog).
+        if (AppConfig.isConfigured(this) && AppConfig.wantRunning(this)) {
             startServiceAction(WatchdogService.ACTION_START);
         }
         if (webView != null) {
@@ -220,7 +220,9 @@ public class MainActivity extends Activity {
                     batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
                 } catch (Throwable ignored) {}
                 o.put("batteryIgnored", batteryIgnored);
-                o.put("keepAliveReady", batteryIgnored);
+                boolean keepAliveEnabled = AppConfig.isKeepAliveEnabled(MainActivity.this);
+                o.put("keepAliveEnabled", keepAliveEnabled);
+                o.put("keepAliveReady", keepAliveEnabled && batteryIgnored);
                 String version = "2.7";
                 try {
                     PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -316,6 +318,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String enableKeepAlive() {
             try {
+                AppConfig.setKeepAliveEnabled(MainActivity.this, true);
+                if (WatchdogState.running) {
+                    runOnUiThread(() -> startServiceAction(WatchdogService.ACTION_START));
+                }
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
                 boolean ignored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
                 JSONObject o = new JSONObject();
@@ -327,6 +333,22 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Log.e(TAG, "enableKeepAlive failed: " + t);
                 return errorJson("无法打开系统设置");
+            }
+        }
+
+        /** Turns the app's keep-alive off immediately: no system-settings detour, and
+         *  WatchdogService releases its WakeLock / Wi-Fi Lock on the next action. */
+        @JavascriptInterface
+        public String disableKeepAlive() {
+            try {
+                AppConfig.setKeepAliveEnabled(MainActivity.this, false);
+                if (WatchdogState.running) {
+                    runOnUiThread(() -> startServiceAction(WatchdogService.ACTION_START));
+                }
+                return okJson();
+            } catch (Throwable t) {
+                Log.e(TAG, "disableKeepAlive failed: " + t);
+                return errorJson("关闭失败");
             }
         }
 
@@ -352,12 +374,6 @@ public class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, "无法打开系统设置", Toast.LENGTH_SHORT).show();
                 }
             }
-        }
-
-        @JavascriptInterface
-        public String openBatterySettings() {
-            runOnUiThread(this::openBatteryOptimizationList);
-            return okJson();
         }
 
         @JavascriptInterface

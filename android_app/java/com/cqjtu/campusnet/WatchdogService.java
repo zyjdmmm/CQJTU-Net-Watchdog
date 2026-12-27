@@ -274,7 +274,22 @@ public class WatchdogService extends Service {
      * Without these the CPU/Wi-Fi can sleep in the background even when the user
      * whitelists the app from battery optimization, so the 5-second poll freezes.
      */
+    private boolean isKeepAliveActive() {
+        if (!AppConfig.isKeepAliveEnabled(this)) return false;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private void acquireKeepAliveLocks() {
+        if (!isKeepAliveActive()) {
+            releaseKeepAliveLocks();
+            Log.i(TAG, "keep-alive inactive; locks not held");
+            return;
+        }
         try {
             if (wakeLock == null) {
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
