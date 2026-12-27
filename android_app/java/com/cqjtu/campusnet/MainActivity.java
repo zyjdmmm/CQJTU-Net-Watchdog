@@ -223,7 +223,7 @@ public class MainActivity extends Activity {
                 boolean keepAliveEnabled = AppConfig.isKeepAliveEnabled(MainActivity.this);
                 o.put("keepAliveEnabled", keepAliveEnabled);
                 o.put("keepAliveReady", keepAliveEnabled && batteryIgnored);
-                String version = "2.7";
+                String version = "2.8";
                 try {
                     PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                     if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {

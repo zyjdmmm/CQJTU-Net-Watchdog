@@ -40,7 +40,7 @@ from pathlib import Path
 
 APP_NAME = "重庆交通大学网络看门狗"
 EDITION = "Linux 版"
-VERSION = "2.6"
+VERSION = "2.8"
 PROJECT_URL = "https://github.com/zyjdmmm/CQJTU-Net-Watchdog"
 DISCONNECT_LOG_HEADER = "# 运营商主动断线日志（仅记录看门狗运行期间、网络链路正常但被运营商断开的时刻）\n"
 
