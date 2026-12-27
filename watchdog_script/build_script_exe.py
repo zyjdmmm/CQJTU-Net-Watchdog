@@ -6,6 +6,7 @@ import sys
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 ICON = os.path.join(BASE, "assets", "app_icon.ico")
+ICON_PNG = os.path.join(BASE, "assets", "app_icon.png")
 ENTRY = os.path.join(BASE, "script_tray.py")
 APP_EXE_NAME = "重庆交通大学网络看门狗-Windows版"
 
@@ -26,6 +27,8 @@ cmd = [
     ICON,
     "--add-data",
     "%s;assets" % ICON,
+    "--add-data",
+    "%s;assets" % ICON_PNG,
     "--collect-submodules",
     "pystray",
     "--hidden-import",

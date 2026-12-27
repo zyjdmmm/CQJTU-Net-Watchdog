@@ -47,6 +47,7 @@ PAGE_HTML = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>重庆交通大学网络看门狗 · 设置与帮助</title>
+<link rel="icon" type="image/png" href="/app_icon.png">
 <style>
 :root {
   --text: #172033;
@@ -74,12 +75,11 @@ body {
 .wrap { max-width: 760px; margin: 0 auto; padding: 22px 22px 28px; }
 .topbar { display: flex; align-items: center; gap: 16px; margin-bottom: 14px; }
 .logo {
-  width: 48px; height: 48px; border-radius: 14px; flex: 0 0 auto;
-  background: linear-gradient(135deg, var(--blue), var(--teal));
-  box-shadow: 0 10px 24px rgba(37, 99, 235, .28);
+  width: 48px; height: 48px; flex: 0 0 auto;
+  filter: drop-shadow(0 10px 16px rgba(37, 99, 235, .22));
   display: flex; align-items: center; justify-content: center;
 }
-.logo svg { width: 27px; height: 27px; }
+.logo img { width: 100%; height: 100%; display: block; }
 .titlebox { flex: 1; min-width: 0; }
 h1 { margin: 0; font-size: 22px; letter-spacing: .2px; font-weight: 700; }
 .sub { margin-top: 4px; color: var(--muted); font-size: 13px; }
@@ -183,7 +183,7 @@ input::placeholder { color: #a0aec0; }
 <div class="wrap">
   <div class="topbar">
     <div class="logo" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none"><path d="M12 3l7 3v5c0 4.6-3 8.3-7 10-4-1.7-7-5.4-7-10V6l7-3z" stroke="white" stroke-width="1.9" stroke-linejoin="round"/><path d="M8.6 12.1l2.2 2.2 4.5-4.7" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <img src="/app_icon.png" alt="">
     </div>
     <div class="titlebox">
       <h1>重庆交通大学网络看门狗</h1>
@@ -477,8 +477,14 @@ class _Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._send(200, PAGE_HTML, "text/html; charset=utf-8")
             return
-        if path == "/favicon.ico":
-            self._send(204, b"", "image/x-icon")
+        if path in ("/favicon.ico", "/app_icon.png"):
+            base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+            icon_path = os.path.join(base_dir, "assets", "app_icon.png")
+            try:
+                with open(icon_path, "rb") as fh:
+                    self._send(200, fh.read(), "image/png")
+            except Exception:
+                self._send(204, b"", "image/png")
             return
         if path == "/api/settings":
             self._send(200, json.dumps(config_store.load_settings(), ensure_ascii=False))
