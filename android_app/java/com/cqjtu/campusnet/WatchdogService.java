@@ -6,8 +6,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
@@ -19,7 +21,6 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
-import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.concurrent.Executors;
@@ -52,15 +53,15 @@ public class WatchdogService extends Service {
     private ConnectivityManager connectivityManager;
     private NotificationManager notificationManager;
     private ConnectivityManager.NetworkCallback wifiNetworkCallback;
+    private BroadcastReceiver screenReceiver;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
     private volatile boolean stopping = false;
+    private volatile boolean screenPaused = false;
     private volatile boolean outageAlertShown = false;
     private volatile boolean lastWifiValidated = false;
     private volatile boolean wasOnline = false;
     private volatile boolean outageDisconnectHandled = false;
-    private long lastTaskStartElapsed = 0L;
-    private long lastTaskDurationMs = 0L;
 
     @Override
     public void onCreate() {
@@ -71,24 +72,31 @@ public class WatchdogService extends Service {
 
         WatchdogState.running = true;
         WatchdogState.lastRecover = "--";
-        WatchdogState.clearBackgroundLimited();
-        lastTaskStartElapsed = 0L;
-        lastTaskDurationMs = 0L;
         WatchdogState.update("starting", "启动中", "正在启动看门狗...", false, "");
         startForegroundCompat(buildNotification());
-        acquireKeepAliveLocks();
-        Log.i(TAG, "service created; keep-alive locks acquired");
-
+        registerScreenReceiver();
         executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "campusnet-watchdog");
             t.setDaemon(true);
             return t;
         });
         registerWifiCallback();
+        if (isScreenInteractive()) {
+            acquireKeepAliveLocks();
+            Log.i(TAG, "service created; keep-alive locks acquired");
+        } else {
+            enterScreenPause();
+        }
         executor.scheduleWithFixedDelay(this::runScheduledCheck, 0L, CHECK_INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
 
     private void runScheduledCheck() {
+        if (stopping || !WatchdogState.running) return;
+        if (!isScreenInteractive()) {
+            enterScreenPause();
+            return;
+        }
+        if (screenPaused) resumeFromScreenPause();
         runTask(this::checkOnce);
     }
 
@@ -96,34 +104,99 @@ public class WatchdogService extends Service {
         runTask(this::manualRecover);
     }
 
-    /**
-     * Runs a serialized task and checks whether the previous task's expected
-     * 5-second delay was exceeded by a long stall. Normally the next task starts
-     * about (previous task duration + 5s) later; an extra delay above 30s means
-     * the OEM froze the whole process while the screen was off (seen on ColorOS
-     * as OplusHansManager "freeze uid ... scene: LcdOff", which also force
-     * releases our partial wake lock).
-     */
+    /** Runs a serialized task; all background network work is skipped while the screen is off. */
     private void runTask(Runnable task) {
-        long start = SystemClock.elapsedRealtime();
-        if (lastTaskStartElapsed > 0L) {
-            long expectedGap = lastTaskDurationMs + CHECK_INTERVAL_SECONDS * 1000L;
-            long extraDelay = (start - lastTaskStartElapsed) - expectedGap;
-            if (extraDelay > 30000L) {
-                long gapSec = extraDelay / 1000L;
-                WatchdogState.setBackgroundLimited(gapSec);
-                Log.w(TAG, "scheduled check delayed " + gapSec
-                        + "s beyond expected; likely OEM background freeze while screen off");
-            }
-        }
-        lastTaskStartElapsed = start;
+        if (stopping || !WatchdogState.running) return;
         try {
             task.run();
         } catch (Throwable t) {
             Log.e(TAG, "scheduled check crashed: " + t, t);
-        } finally {
-            lastTaskDurationMs = Math.max(0L, SystemClock.elapsedRealtime() - start);
         }
+    }
+
+    private boolean isScreenInteractive() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private void registerScreenReceiver() {
+        try {
+            screenReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String action = intent == null ? null : intent.getAction();
+                    if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                        enterScreenPause();
+                    } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                        if (!WatchdogState.running) return;
+                        resumeFromScreenPause();
+                        triggerImmediateCheck("screen_on");
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenReceiver, filter);
+            }
+        } catch (Throwable t) {
+            screenReceiver = null;
+            Log.w(TAG, "register screen receiver failed: " + t);
+        }
+    }
+
+    private void unregisterScreenReceiver() {
+        if (screenReceiver != null) {
+            try {
+                unregisterReceiver(screenReceiver);
+            } catch (Throwable ignored) {}
+            screenReceiver = null;
+        }
+    }
+
+    /** Screen off: stop polling and release CPU/Wi-Fi keep-alive locks to save battery. */
+    private void enterScreenPause() {
+        if (stopping || !WatchdogState.running || screenPaused) return;
+        screenPaused = true;
+        releaseKeepAliveLocks();
+        resetDisconnectTracking();
+        outageAlertShown = false;
+        WatchdogState.update("paused", "已暂停", "息屏省电中，点亮屏幕后自动恢复检测",
+                WatchdogState.wifiConnected, WatchdogState.ip);
+        try {
+            if (notificationManager != null) {
+                notificationManager.notify(NOTIFICATION_ID, buildNotification());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "pause notify failed: " + t);
+        }
+        Log.i(TAG, "screen off: polling paused; keep-alive locks released");
+    }
+
+    /** Screen on: reacquire keep-alive locks and let the next check resume silently. */
+    private void resumeFromScreenPause() {
+        if (stopping || !WatchdogState.running || !screenPaused) return;
+        if (!isScreenInteractive()) return;
+        screenPaused = false;
+        acquireKeepAliveLocks();
+        resetDisconnectTracking();
+        WatchdogState.update("starting", "检测中", "屏幕已点亮，正在检测网络...",
+                WatchdogState.wifiConnected, WatchdogState.ip);
+        try {
+            if (notificationManager != null) {
+                notificationManager.notify(NOTIFICATION_ID, buildNotification());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "resume notify failed: " + t);
+        }
+        Log.i(TAG, "screen on: polling resumed");
     }
 
     @Override
@@ -135,7 +208,12 @@ public class WatchdogService extends Service {
             return START_NOT_STICKY;
         }
         // Re-assert CPU/Wi-Fi keep-alive in case the service was restarted by the system.
-        acquireKeepAliveLocks();
+        if (isScreenInteractive()) {
+            if (screenPaused) resumeFromScreenPause();
+            acquireKeepAliveLocks();
+        } else {
+            enterScreenPause();
+        }
         if (ACTION_RECONNECT.equals(action)) {
             Log.i(TAG, "manual reconnect action received");
             if (executor != null && !executor.isShutdown()) {
@@ -156,6 +234,7 @@ public class WatchdogService extends Service {
         stopping = true;
         WatchdogState.setStopped();
         unregisterWifiCallback();
+        unregisterScreenReceiver();
         if (executor != null) {
             executor.shutdownNow();
         }
@@ -174,6 +253,7 @@ public class WatchdogService extends Service {
         AppConfig.markManualDisconnect(this, "stop_button");
         AppConfig.setWantRunning(this, false);
         unregisterWifiCallback();
+        unregisterScreenReceiver();
         if (executor != null) {
             executor.shutdownNow();
         }
@@ -307,6 +387,7 @@ public class WatchdogService extends Service {
 
     private void triggerImmediateCheck(String reason) {
         if (stopping || !WatchdogState.running) return;
+        if (screenPaused && !isScreenInteractive()) return;
         final ScheduledExecutorService ex = executor;
         if (ex == null || ex.isShutdown()) return;
         try {
@@ -515,7 +596,7 @@ public class WatchdogService extends Service {
     }
 
     private void updateState(String state, String text, String detail, boolean wifi, String ip) {
-        if (stopping || !WatchdogState.running) return;
+        if (stopping || !WatchdogState.running || screenPaused) return;
         if ("online".equals(state)) {
             wasOnline = true;
             outageDisconnectHandled = false;
@@ -567,7 +648,11 @@ public class WatchdogService extends Service {
     }
 
     private void checkOnce() {
-        if (stopping || !WatchdogState.running) return;
+        if (stopping || !WatchdogState.running || screenPaused) return;
+        if (!isScreenInteractive()) {
+            enterScreenPause();
+            return;
+        }
         if (!AppConfig.isConfigured(this)) {
             updateState("offline", "未配置账号", "请先在“账号设置”中填写账号密码并保存", false, "");
             Log.i(TAG, "account not configured; waiting for settings");
@@ -604,7 +689,11 @@ public class WatchdogService extends Service {
     }
 
     private void manualRecover() {
-        if (stopping || !WatchdogState.running) return;
+        if (stopping || !WatchdogState.running || screenPaused) return;
+        if (!isScreenInteractive()) {
+            enterScreenPause();
+            return;
+        }
         try {
             Network wifi = NetworkHelper.getWifiNetwork(connectivityManager);
             if (wifi == null) {
@@ -631,6 +720,7 @@ public class WatchdogService extends Service {
     }
 
     private void recoverySuccess(long begin, String ip) {
+        if (screenPaused || !isScreenInteractive()) return;
         long sec = Math.max(1L, (System.currentTimeMillis() - begin) / 1000L);
         WatchdogState.setRecoverResult("成功");
         updateState("online", "在线", "已自动重连，网络已恢复（约 " + sec + " 秒）", true, ip);
@@ -638,6 +728,10 @@ public class WatchdogService extends Service {
     }
 
     private void doRecover(Network wifi, String ip) {
+        if (screenPaused || !isScreenInteractive()) {
+            enterScreenPause();
+            return;
+        }
         long begin = System.currentTimeMillis();
         long deadline = begin + LOGIN_VERIFY_TIMEOUT_MS;
         AppConfig.Settings settings = AppConfig.load(this);
@@ -691,6 +785,10 @@ public class WatchdogService extends Service {
         for (String[] candidate : candidates) {
             if (System.currentTimeMillis() >= deadline) break;
             if (stopping || !WatchdogState.running) return;
+            if (screenPaused || !isScreenInteractive()) {
+                enterScreenPause();
+                return;
+            }
             String acIp = candidate[0];
             String acName = candidate[1];
             String source = candidate[2];
@@ -717,7 +815,11 @@ public class WatchdogService extends Service {
             }
         }
 
-        if (stopping || !WatchdogState.running) return;
+        if (stopping || !WatchdogState.running || screenPaused) return;
+        if (!isScreenInteractive()) {
+            enterScreenPause();
+            return;
+        }
         if (PortalClient.isOnline(wifi)) {
             recoverySuccess(begin, ip);
             return;

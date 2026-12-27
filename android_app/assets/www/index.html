@@ -71,18 +71,13 @@
         <div class="row">
           <div class="row-icon">2</div>
           <div class="row-main">
-            <div class="row-title">电池优化 <span id="batteryTag" class="tag warn">检查中</span></div>
-            <div class="row-sub">设为“不限制”后，看门狗会保持后台唤醒并持续检测；息屏或切到后台时 Wi-Fi 断连也会立即提醒并尝试恢复。</div>
+            <div class="row-title">后台保活 <span id="keepAliveTag" class="tag warn">检查中</span></div>
+            <div class="row-sub" id="keepAliveHint">打开右侧开关，在系统弹窗点一次“允许”即可；亮屏时持续检测，息屏后自动暂停省电。</div>
           </div>
-          <button id="btnBattery" class="mini-btn" type="button">设为不限制</button>
-        </div>
-        <div class="row">
-          <div class="row-icon">3</div>
-          <div class="row-main">
-            <div class="row-title">后台运行 <span id="bgTag" class="tag warn">检查中</span></div>
-            <div class="row-sub" id="bgHint">请勿在最近任务中划掉本应用；OPPO/一加/realme 请点“后台设置”进入应用详情 → 耗电管理，开启“允许完全后台行为”和“允许自启动”。</div>
-          </div>
-          <button id="btnBackground" class="mini-btn" type="button">后台设置</button>
+          <label class="switch" aria-label="后台保活">
+            <input id="keepAliveSwitch" type="checkbox">
+            <span class="switch-track"></span>
+          </label>
         </div>
       </div>
 
@@ -142,11 +137,11 @@
       <div class="help-grid">
         <div class="help-card">
           <h3>自动重连</h3>
-          <p>先用手机连接校园网 Wi-Fi（cqjtu-wlan）。填好账号、密码并选择运营商后保存，看门狗会持续检测网络，掉线时自动重连；断线和恢复都会弹出通知。</p>
+          <p>先用手机连接校园网 Wi-Fi（cqjtu-wlan）。填好账号、密码并选择运营商后保存。看门狗只在屏幕点亮时持续检测，掉线时自动重连；息屏后自动暂停省电，点亮屏幕后恢复检测。</p>
         </div>
         <div class="help-card">
           <h3>保持后台运行</h3>
-          <p>允许通知（不要把通知设为“不重要”或关闭），把电池优化设为“不限制”。OPPO、一加、realme（ColorOS）请点“后台设置”进入应用详情 → 耗电管理，开启“允许完全后台行为”和“允许自启动”，否则息屏后会被系统冻结。请勿在最近任务中划掉本应用。</p>
+          <p>允许通知（不要把通知设为“不重要”或关闭）。打开状态页“后台保活”开关，在系统弹窗点一次“允许”即可，无需再手动进设置。请勿在最近任务中划掉本应用。</p>
         </div>
         <div class="help-card">
           <h3>手动兜底</h3>

@@ -6,7 +6,7 @@ import android.content.Intent;
 import android.os.Build;
 import android.util.Log;
 
-/** Restarts the watchdog after reboot or app update when the user left it running. */
+/** Restarts the watchdog after reboot, app update, or unlock when the user left it running. */
 public class BootReceiver extends BroadcastReceiver {
     private static final String TAG = "CampusNetWatchdog";
 
@@ -15,7 +15,8 @@ public class BootReceiver extends BroadcastReceiver {
         String action = intent != null ? intent.getAction() : null;
         if (action == null) return;
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
-                && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                && !Intent.ACTION_USER_PRESENT.equals(action)) {
             return;
         }
         if (!AppConfig.isConfigured(context) || !AppConfig.wantRunning(context)) {

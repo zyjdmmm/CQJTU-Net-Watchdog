@@ -8,7 +8,8 @@
   var initialTabChosen = false;
   var currentTab = "status";
   var logsLoading = false;
-  var BG_HINT_DEFAULT = "请勿在最近任务中划掉本应用；OPPO/一加/realme 请点“后台设置”进入应用详情 → 耗电管理，开启“允许完全后台行为”和“允许自启动”。";
+  var keepAliveSeen = false;
+  var keepAliveLast = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -27,7 +28,7 @@
 
   function setStateClass(el, state) {
     if (!el) return;
-    el.className = el.className.replace(/\b(online|recovering|offline|starting|stopped)\b/g, "").trim();
+    el.className = el.className.replace(/\b(online|recovering|offline|starting|stopped|paused)\b/g, "").trim();
     el.classList.add(state || "stopped");
   }
 
@@ -134,7 +135,9 @@
 
     var badge = $("heroBadge");
     if (badge) {
-      badge.textContent = st.running ? ("运行中 · " + (state === "online" ? "守护正常" : "持续守护")) : "未运行";
+      badge.textContent = st.running
+        ? (state === "paused" ? "运行中 · 息屏暂停" : "运行中 · " + (state === "online" ? "守护正常" : "持续守护"))
+        : "未运行";
     }
 
     var btnToggle = $("btnToggle");
@@ -146,7 +149,7 @@
       btnToggle.className = "btn primary";
     }
     var btnReconnect = $("btnReconnect");
-    btnReconnect.disabled = !st.running || state === "recovering";
+    btnReconnect.disabled = !st.running || state === "recovering" || state === "paused";
     $("btnPortal").disabled = false;
 
     var configured = !!st.configured;
@@ -161,23 +164,21 @@
     btnNotif.disabled = false;
     btnNotif.textContent = notifOk ? "通知设置" : "开启通知";
 
-    var batteryOk = !!st.batteryIgnored;
-    setTag("batteryTag", batteryOk, "不限制", "未设置");
-    var btnBattery = $("btnBattery");
-    btnBattery.disabled = batteryOk;
-    btnBattery.textContent = batteryOk ? "已设置" : "设为不限制";
-
-    var bgLimited = !!st.backgroundLimited;
-    setTag("bgTag", !bgLimited, "正常", "曾受限");
-    var bgHint = $("bgHint");
-    if (bgHint) {
-      if (bgLimited) {
-        var delaySec = st.backgroundLimitedSeconds || 0;
-        bgHint.textContent = "检测到系统在息屏后冻结了看门狗" + (delaySec > 0 ? "（检查延迟约 " + delaySec + " 秒）" : "") + "，请点“后台设置” → 耗电管理，开启“允许完全后台行为”和“允许自启动”。";
-      } else {
-        bgHint.textContent = BG_HINT_DEFAULT;
-      }
+    var keepAliveReady = st.keepAliveReady !== undefined ? !!st.keepAliveReady : !!st.batteryIgnored;
+    var keepAliveSwitch = $("keepAliveSwitch");
+    var keepAliveHint = $("keepAliveHint");
+    setTag("keepAliveTag", keepAliveReady, "已开启", "未开启");
+    if (keepAliveSwitch) keepAliveSwitch.checked = keepAliveReady;
+    if (keepAliveHint) {
+      keepAliveHint.textContent = keepAliveReady
+        ? "已解除电池优化；亮屏时持续检测，息屏后自动暂停省电，点亮屏幕后自动恢复。"
+        : "打开右侧开关，在系统弹窗点一次“允许”即可；亮屏时持续检测，息屏后自动暂停省电。";
     }
+    if (keepAliveSeen && keepAliveLast === false && keepAliveReady) {
+      toast("后台保活已开启");
+    }
+    keepAliveSeen = true;
+    keepAliveLast = keepAliveReady;
 
     if (!initialTabChosen) {
       initialTabChosen = true;
@@ -267,15 +268,32 @@
       if (!bridge) return;
       bridge.openNotificationSettings();
     });
-    $("btnBattery").addEventListener("click", function () {
+    $("keepAliveSwitch").addEventListener("change", function () {
       if (!bridge) return;
-      bridge.openBatterySettings();
-      toast("请在系统弹窗中允许“不限制电池优化”");
-    });
-    $("btnBackground").addEventListener("click", function () {
-      if (!bridge) return;
-      bridge.openBackgroundSettings();
-      toast("请进入“耗电管理”开启允许自启动 / 允许完全后台行为");
+      var wantOn = this.checked;
+      if (wantOn) {
+        var res = parseJson(bridge.enableKeepAlive(), {});
+        if (res.ok === false) {
+          var latest = parseJson(bridge.getStatus(), null) || {};
+          this.checked = !!(latest.keepAliveReady !== undefined ? latest.keepAliveReady : latest.batteryIgnored);
+          toast(res.error || "无法打开系统设置", true);
+          return;
+        }
+        if (res.already) {
+          setTimeout(refresh, 150);
+        } else {
+          toast("请在系统弹窗中点“允许”");
+          setTimeout(refresh, 900);
+        }
+      } else {
+        var res2 = parseJson(bridge.openBatterySettings(), {});
+        if (res2.ok === false) {
+          toast(res2.error || "无法打开系统设置", true);
+        } else {
+          toast("如需关闭，请在系统设置中修改");
+        }
+        setTimeout(refresh, 500);
+      }
     });
     $("togglePwd").addEventListener("click", function () {
       var pwd = $("password");

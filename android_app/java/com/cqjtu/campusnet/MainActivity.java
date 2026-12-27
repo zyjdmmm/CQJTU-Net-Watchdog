@@ -24,8 +24,6 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
-import java.util.Locale;
-
 /** Single-screen app hosting the local modern Web UI and bridging to the watchdog service. */
 public class MainActivity extends Activity {
     private static final String TAG = "CampusNetWatchdog";
@@ -222,9 +220,8 @@ public class MainActivity extends Activity {
                     batteryIgnored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
                 } catch (Throwable ignored) {}
                 o.put("batteryIgnored", batteryIgnored);
-                o.put("backgroundLimited", WatchdogState.backgroundLimited);
-                o.put("backgroundLimitedSeconds", WatchdogState.backgroundLimitedSeconds);
-                String version = "2.6";
+                o.put("keepAliveReady", batteryIgnored);
+                String version = "2.7";
                 try {
                     PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                     if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
@@ -315,93 +312,52 @@ public class MainActivity extends Activity {
             return okJson();
         }
 
+        /** One-switch background keep-alive using the standard system battery exemption dialog. */
         @JavascriptInterface
-        public String openBatterySettings() {
-            runOnUiThread(() -> {
-                Intent intent = null;
-                try {
-                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-                    boolean ignored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
-                    if (!ignored) {
-                        intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                Uri.parse("package:" + getPackageName()));
-                    } else {
-                        intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-                    }
-                    startActivity(intent);
-                } catch (Throwable t) {
-                    Log.w(TAG, "battery settings intent failed: " + t);
-                    try {
-                        startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-                    } catch (Throwable t2) {
-                        try {
-                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:" + getPackageName())));
-                        } catch (Throwable t3) {
-                            Toast.makeText(MainActivity.this, "无法打开系统设置", Toast.LENGTH_SHORT).show();
-                        }
-                    }
-                }
-            });
-            return okJson();
+        public String enableKeepAlive() {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                boolean ignored = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+                JSONObject o = new JSONObject();
+                o.put("ok", true);
+                o.put("already", ignored);
+                o.put("started", !ignored);
+                if (!ignored) runOnUiThread(() -> openBatteryOptimizationDialog());
+                return o.toString();
+            } catch (Throwable t) {
+                Log.e(TAG, "enableKeepAlive failed: " + t);
+                return errorJson("无法打开系统设置");
+            }
         }
 
-        /**
-         * Opens the vendor's background/auto-start management page. ColorOS
-         * (OPPO/OnePlus/realme) freezes foreground services 45 seconds after the
-         * screen turns off unless "允许自启动/允许关联启动/允许完全后台行为" is
-         * granted; the standard Android battery whitelist is not enough there.
-         */
-        @JavascriptInterface
-        public String openBackgroundSettings() {
-            runOnUiThread(() -> {
-                if (openOemBackgroundSettings()) return;
+        private void openBatteryOptimizationDialog() {
+            try {
+                Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Throwable t) {
+                Log.w(TAG, "request ignore battery optimizations failed: " + t);
+                openBatteryOptimizationList();
+            }
+        }
+
+        private void openBatteryOptimizationList() {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Throwable t2) {
                 try {
                     startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.parse("package:" + getPackageName())));
-                } catch (Throwable t) {
+                } catch (Throwable t3) {
                     Toast.makeText(MainActivity.this, "无法打开系统设置", Toast.LENGTH_SHORT).show();
                 }
-            });
-            return okJson();
+            }
         }
 
-        private boolean openOemBackgroundSettings() {
-            String maker = ((Build.MANUFACTURER == null ? "" : Build.MANUFACTURER) + " "
-                    + (Build.BRAND == null ? "" : Build.BRAND)).toLowerCase(Locale.US);
-            String[][] candidates;
-            if (maker.contains("oppo") || maker.contains("realme") || maker.contains("oneplus")) {
-                // ColorOS protects the battery/auto-start activities with
-                // oplus.permission.OPLUS_COMPONENT_SAFE, so third-party apps
-                // cannot deep-link them. Fall back to the public app details
-                // page where the user can open "耗电管理".
-                return false;
-            } else if (maker.contains("xiaomi") || maker.contains("redmi")) {
-                candidates = new String[][] {
-                        {"com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"}
-                };
-            } else if (maker.contains("huawei") || maker.contains("honor")) {
-                candidates = new String[][] {
-                        {"com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"},
-                        {"com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"}
-                };
-            } else if (maker.contains("vivo") || maker.contains("iqoo")) {
-                candidates = new String[][] {
-                        {"com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"},
-                        {"com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"}
-                };
-            } else {
-                return false;
-            }
-            for (String[] c : candidates) {
-                try {
-                    Intent i = new Intent().setClassName(c[0], c[1]);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                    return true;
-                } catch (Throwable ignored) {}
-            }
-            return false;
+        @JavascriptInterface
+        public String openBatterySettings() {
+            runOnUiThread(this::openBatteryOptimizationList);
+            return okJson();
         }
 
         @JavascriptInterface
