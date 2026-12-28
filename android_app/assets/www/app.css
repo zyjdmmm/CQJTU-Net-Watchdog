@@ -136,6 +136,7 @@ body[data-state="offline"] .hero-badge { color: #b91c1c; border-color: #fecaca; 
 }
 .btn.soft { background: #eef5ff; color: #1d4ed8; border: 1px solid #dbeafe; }
 .btn.ghost { background: #fff; color: #334155; border: 1px solid #dbe4ef; }
+.hero-actions .btn.ghost { grid-column: 1 / -1; }
 .btn.full { width: 100%; }
 
 .panel { padding: 15px 16px 14px; margin-bottom: 12px; }

@@ -454,7 +454,7 @@ def _open_local_path(path):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "CQJTUWatchdogPanel/2.8"
+    server_version = "CQJTUWatchdogPanel/2.9"
 
     def log_message(self, fmt, *args):
         return

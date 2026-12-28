@@ -10,6 +10,8 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
@@ -26,10 +28,35 @@ import org.json.JSONObject;
 
 /** Single-screen app hosting the local modern Web UI and bridging to the watchdog service. */
 public class MainActivity extends Activity {
+    public static final String ACTION_OPEN_RECONNECT = "com.cqjtu.campusnet.OPEN_RECONNECT";
     private static final String TAG = "CampusNetWatchdog";
     private static final int REQ_NOTIFICATIONS = 1001;
+    private static final int REQ_WIFI_PERMISSION = 1002;
+    private static final int REQ_WIFI_ADD_NETWORKS = 1003;
+    private static final long WIFI_SWITCH_FALLBACK_DELAY_MS = 4000L;
 
     private WebView webView;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private boolean pendingReconnectAfterPermission = false;
+    private boolean pendingReconnectAfterWifiOn = false;
+    private boolean pendingWifiSwitchFallback = false;
+    private boolean appResumed = false;
+
+    private final Runnable wifiSwitchFallback = () -> {
+        if (!pendingWifiSwitchFallback) return;
+        if (isFinishing() || isDestroyed()) {
+            pendingWifiSwitchFallback = false;
+            return;
+        }
+        // Wait until the activity is focused again after any system dialog.
+        if (!appResumed || !hasWindowFocus()) return;
+        if (SchoolWifiConnector.isConnectedToSchool(this, null)) {
+            pendingWifiSwitchFallback = false;
+            return;
+        }
+        pendingWifiSwitchFallback = false;
+        launchAddNetworkSheet();
+    };
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -76,31 +103,62 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIFICATIONS);
         }
+        if (ACTION_OPEN_RECONNECT.equals(getIntent().getAction())) {
+            getIntent().setAction(null);
+            mainHandler.postDelayed(this::requestReconnectFlow, 700L);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (ACTION_OPEN_RECONNECT.equals(intent.getAction())) {
+            intent.setAction(null);
+            mainHandler.postDelayed(this::requestReconnectFlow, 300L);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        appResumed = true;
         if (webView != null) webView.onResume();
-        // If the user left the watchdog running, opening the app or returning to it
-        // restarts or resyncs the foreground service (e.g. after the battery dialog).
-        if (AppConfig.isConfigured(this) && AppConfig.wantRunning(this)) {
-            startServiceAction(WatchdogService.ACTION_START);
-        }
+        // Opening the app always means the watchdog should be running.
+        AppConfig.setWantRunning(this, true);
+        startServiceAction(WatchdogService.ACTION_START);
         if (webView != null) {
             webView.evaluateJavascript(
                     "window.__refreshFromNative && window.__refreshFromNative()", null);
+        }
+        if (SchoolWifiConnector.hasWifiPermission(this)) {
+            // Keep the system Wi-Fi suggestion fresh so the phone auto-reconnects
+            // to cqjtu-wlan whenever the OS decides to scan/join.
+            SchoolWifiConnector.ensureSuggestion(this);
+        }
+        if (pendingReconnectAfterWifiOn) {
+            pendingReconnectAfterWifiOn = false;
+            if (SchoolWifiConnector.isWifiEnabled(this)) {
+                mainHandler.postDelayed(this::continueReconnectFlow, 350L);
+            }
+        }
+        if (pendingWifiSwitchFallback) {
+            mainHandler.removeCallbacks(wifiSwitchFallback);
+            mainHandler.postDelayed(wifiSwitchFallback, 1200L);
         }
     }
 
     @Override
     protected void onPause() {
+        appResumed = false;
+        mainHandler.removeCallbacks(wifiSwitchFallback);
         if (webView != null) webView.onPause();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null);
         if (webView != null) {
             webView.removeJavascriptInterface("AndroidBridge");
             webView.destroy();
@@ -118,6 +176,135 @@ public class MainActivity extends Activity {
             if (webView != null) {
                 webView.evaluateJavascript("window.__refreshFromNative && window.__refreshFromNative()", null);
             }
+            return;
+        }
+        if (requestCode == REQ_WIFI_PERMISSION) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                if (pendingReconnectAfterPermission) {
+                    pendingReconnectAfterPermission = false;
+                    continueReconnectFlow();
+                }
+            } else {
+                pendingReconnectAfterPermission = false;
+                String permName = Build.VERSION.SDK_INT >= 33 ? "附近的设备" : "位置信息";
+                Toast.makeText(this, "需要允许“" + permName + "”权限才能自动切换校园网 Wi-Fi",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_WIFI_ADD_NETWORKS) {
+            pendingWifiSwitchFallback = false;
+            if (SchoolWifiConnector.isConnectedToSchool(this, null)) {
+                startServiceAction(WatchdogService.ACTION_RECONNECT);
+            } else if (resultCode == RESULT_OK) {
+                // Some ROMs close the add-network sheet immediately when the
+                // SSID is already saved. Fall back to the WLAN list so the user
+                // only has to tap cqjtu-wlan once.
+                mainHandler.postDelayed(this::openWifiListFallback, 700L);
+            }
+            if (webView != null) {
+                webView.evaluateJavascript("window.__refreshFromNative && window.__refreshFromNative()", null);
+            }
+        }
+    }
+
+    private void openWifiListFallback() {
+        if (isFinishing() || isDestroyed()) return;
+        if (!appResumed || !hasWindowFocus()) return;
+        if (SchoolWifiConnector.isConnectedToSchool(this, null)) {
+            startServiceAction(WatchdogService.ACTION_RECONNECT);
+            return;
+        }
+        Toast.makeText(this, "请在 WLAN 列表中点一下 " + AppConfig.WIFI_HINT + " 连接",
+                Toast.LENGTH_LONG).show();
+        try {
+            startActivity(SchoolWifiConnector.buildWifiPanelIntent());
+        } catch (Throwable t) {
+            Log.w(TAG, "open wifi list fallback failed: " + t);
+            try {
+                startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void requestReconnectFlow() {
+        AppConfig.setWantRunning(this, true);
+        if (!WatchdogState.running) {
+            startServiceAction(WatchdogService.ACTION_START);
+        }
+        if (!SchoolWifiConnector.hasWifiPermission(this)) {
+            pendingReconnectAfterPermission = true;
+            requestPermissions(SchoolWifiConnector.requiredRuntimePermissions(),
+                    REQ_WIFI_PERMISSION);
+            return;
+        }
+        continueReconnectFlow();
+    }
+
+    private void continueReconnectFlow() {
+        if (isFinishing() || isDestroyed()) return;
+        if (!SchoolWifiConnector.hasWifiPermission(this)) return;
+        if (!SchoolWifiConnector.isWifiEnabled(this)) {
+            pendingReconnectAfterWifiOn = true;
+            Toast.makeText(this, "请打开 Wi-Fi 开关，开启后将自动连接校园网", Toast.LENGTH_LONG).show();
+            try {
+                startActivity(SchoolWifiConnector.buildWifiPanelIntent());
+            } catch (Throwable t) {
+                Log.w(TAG, "open wifi panel failed: " + t);
+                Toast.makeText(this, "请先在系统设置中打开 Wi-Fi", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 29) {
+            SchoolWifiConnector.ensureLegacyConnection(this);
+            mainHandler.postDelayed(() -> startServiceAction(WatchdogService.ACTION_RECONNECT), 350L);
+            return;
+        }
+        int status = SchoolWifiConnector.ensureSuggestion(this);
+        boolean alreadySchool = SchoolWifiConnector.isConnectedToSchool(this, null);
+        if (alreadySchool) {
+            pendingWifiSwitchFallback = false;
+            mainHandler.removeCallbacks(wifiSwitchFallback);
+            startServiceAction(WatchdogService.ACTION_RECONNECT);
+            return;
+        }
+        // Let the service wait for the Wi-Fi link; meanwhile ask the system to
+        // connect. If the suggestion does not switch networks by itself, show
+        // Android's own one-tap "connect to cqjtu-wlan" sheet instead of sending
+        // the user into Settings to pick the Wi-Fi manually.
+        startServiceAction(WatchdogService.ACTION_RECONNECT);
+        Toast.makeText(this, "正在切换到校园网 Wi-Fi（" + AppConfig.WIFI_HINT + "）…",
+                Toast.LENGTH_SHORT).show();
+        if (SchoolWifiConnector.suggestionBlocked(status)) {
+            pendingWifiSwitchFallback = false;
+            mainHandler.removeCallbacks(wifiSwitchFallback);
+            mainHandler.postDelayed(this::launchAddNetworkSheet, 250L);
+        } else {
+            pendingWifiSwitchFallback = true;
+            mainHandler.removeCallbacks(wifiSwitchFallback);
+            mainHandler.postDelayed(wifiSwitchFallback, WIFI_SWITCH_FALLBACK_DELAY_MS);
+        }
+    }
+
+    private void launchAddNetworkSheet() {
+        pendingWifiSwitchFallback = false;
+        if (isFinishing() || isDestroyed()) return;
+        if (SchoolWifiConnector.isConnectedToSchool(this, null)) return;
+        Intent i = SchoolWifiConnector.buildAddNetworksIntent(this);
+        if (i == null) {
+            Toast.makeText(this, "请允许系统通知中的校园网 Wi-Fi 连接请求", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            startActivityForResult(i, REQ_WIFI_ADD_NETWORKS);
+        } catch (Throwable t) {
+            Log.w(TAG, "launch add network sheet failed: " + t);
+            Toast.makeText(this, "无法打开系统连接面板，请重试", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -223,7 +410,7 @@ public class MainActivity extends Activity {
                 boolean keepAliveEnabled = AppConfig.isKeepAliveEnabled(MainActivity.this);
                 o.put("keepAliveEnabled", keepAliveEnabled);
                 o.put("keepAliveReady", keepAliveEnabled && batteryIgnored);
-                String version = "2.8";
+                String version = "2.9";
                 try {
                     PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
                     if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
@@ -240,31 +427,15 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String startWatchdog() {
-            if (!AppConfig.isConfigured(MainActivity.this)) {
-                return errorJson("请先保存账号设置");
-            }
             AppConfig.setWantRunning(MainActivity.this, true);
             runOnUiThread(() -> startServiceAction(WatchdogService.ACTION_START));
             return okJson();
         }
 
         @JavascriptInterface
-        public String stopWatchdog() {
-            AppConfig.markManualDisconnect(MainActivity.this, "stop_button");
-            AppConfig.setWantRunning(MainActivity.this, false);
-            if (WatchdogState.running) {
-                runOnUiThread(() -> startServiceAction(WatchdogService.ACTION_STOP));
-            }
-            WatchdogState.setStopped();
-            return okJson();
-        }
-
-        @JavascriptInterface
         public String reconnectNow() {
-            if (!WatchdogState.running) {
-                return errorJson("看门狗未启动");
-            }
-            runOnUiThread(() -> startServiceAction(WatchdogService.ACTION_RECONNECT));
+            AppConfig.setWantRunning(MainActivity.this, true);
+            runOnUiThread(MainActivity.this::requestReconnectFlow);
             return okJson();
         }
 

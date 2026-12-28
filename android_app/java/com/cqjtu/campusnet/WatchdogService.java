@@ -39,7 +39,6 @@ import java.util.concurrent.TimeUnit;
 public class WatchdogService extends Service {
     private static final String TAG = "CampusNetWatchdog";
     public static final String ACTION_START = "com.cqjtu.campusnet.action.START";
-    public static final String ACTION_STOP = "com.cqjtu.campusnet.action.STOP";
     public static final String ACTION_RECONNECT = "com.cqjtu.campusnet.action.RECONNECT";
     public static final String CHANNEL_ID = "campusnet_watchdog_status_v2";
     public static final String LEGACY_CHANNEL_ID = "campusnet_watchdog";
@@ -202,11 +201,8 @@ public class WatchdogService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : ACTION_START;
-        if (ACTION_STOP.equals(action)) {
-            Log.i(TAG, "stop action received");
-            stopWatchdog();
-            return START_NOT_STICKY;
-        }
+        // The watchdog is always-on while the app is in use; any legacy stop
+        // action is ignored and simply keeps the service alive.
         // Re-assert CPU/Wi-Fi keep-alive in case the service was restarted by the system.
         if (isScreenInteractive()) {
             if (screenPaused) resumeFromScreenPause();
@@ -246,27 +242,6 @@ public class WatchdogService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
-    }
-
-    private void stopWatchdog() {
-        stopping = true;
-        AppConfig.markManualDisconnect(this, "stop_button");
-        AppConfig.setWantRunning(this, false);
-        unregisterWifiCallback();
-        unregisterScreenReceiver();
-        if (executor != null) {
-            executor.shutdownNow();
-        }
-        WatchdogState.setStopped();
-        releaseKeepAliveLocks();
-        try {
-            if (Build.VERSION.SDK_INT >= 24) {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-            } else {
-                stopForeground(true);
-            }
-        } catch (Throwable ignored) {}
-        stopSelf();
     }
 
     /**
@@ -579,11 +554,10 @@ public class WatchdogService extends Service {
         openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent openPi = PendingIntent.getActivity(this, 1, openIntent, piFlags);
 
-        Intent reconnectIntent = new Intent(this, WatchdogService.class).setAction(ACTION_RECONNECT);
-        PendingIntent reconnectPi = PendingIntent.getService(this, 2, reconnectIntent, piFlags);
-
-        Intent stopIntent = new Intent(this, WatchdogService.class).setAction(ACTION_STOP);
-        PendingIntent stopPi = PendingIntent.getService(this, 3, stopIntent, piFlags);
+        Intent reconnectIntent = new Intent(this, MainActivity.class);
+        reconnectIntent.setAction(MainActivity.ACTION_OPEN_RECONNECT);
+        reconnectIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent reconnectPi = PendingIntent.getActivity(this, 2, reconnectIntent, piFlags);
 
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(iconForState(state))
@@ -597,8 +571,7 @@ public class WatchdogService extends Service {
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(openPi)
-                .addAction(R.drawable.ic_stat_recovering, "立即重连", reconnectPi)
-                .addAction(R.drawable.ic_stat_offline, "停止", stopPi);
+                .addAction(R.drawable.ic_stat_recovering, "立即重连", reconnectPi);
         return b.build();
     }
 
@@ -703,6 +676,23 @@ public class WatchdogService extends Service {
         }
     }
 
+    private boolean waitForSchoolWifi(long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (true) {
+            if (stopping || !WatchdogState.running) return false;
+            if (screenPaused || !isScreenInteractive()) {
+                enterScreenPause();
+                return false;
+            }
+            Network wifi = NetworkHelper.getWifiNetwork(connectivityManager);
+            if (wifi != null && SchoolWifiConnector.isConnectedToSchool(this, wifi)) {
+                return true;
+            }
+            if (System.currentTimeMillis() >= deadline) return false;
+            if (!sleepQuiet(500)) return false;
+        }
+    }
+
     private void manualRecover() {
         if (stopping || !WatchdogState.running || screenPaused) return;
         if (!isScreenInteractive()) {
@@ -711,12 +701,30 @@ public class WatchdogService extends Service {
         }
         try {
             Network wifi = NetworkHelper.getWifiNetwork(connectivityManager);
-            if (wifi == null) {
+            if (wifi == null || !SchoolWifiConnector.isConnectedToSchool(this, wifi)) {
                 resetDisconnectTracking();
-                updateState("offline", "未连接 Wi-Fi",
-                        "请先连接校园网 Wi-Fi（" + AppConfig.WIFI_HINT + "）", false, "");
-                Log.i(TAG, "manual recovery skipped: wifi not connected");
-                return;
+                updateState("recovering", "正在切换校园网",
+                        "正在切换到 " + AppConfig.WIFI_HINT + " 并连接...", false, "");
+                Log.i(TAG, "manual recovery: waiting for school wifi " + AppConfig.WIFI_HINT);
+                if (!waitForSchoolWifi(22000L)) {
+                    Network now = NetworkHelper.getWifiNetwork(connectivityManager);
+                    if (now == null) {
+                        updateState("offline", "未连接 Wi-Fi",
+                                "请打开 Wi-Fi 并保持在校园网覆盖范围内", false, "");
+                    } else {
+                        updateState("offline", "未连接校园网 Wi-Fi",
+                                "当前网络不是 " + AppConfig.WIFI_HINT + "，请重试立即重连", false, "");
+                    }
+                    Log.i(TAG, "manual recovery aborted: school wifi not connected");
+                    return;
+                }
+                resetDisconnectTracking();
+                wifi = NetworkHelper.getWifiNetwork(connectivityManager);
+                if (wifi == null) {
+                    updateState("offline", "未连接 Wi-Fi",
+                            "请打开 Wi-Fi 并保持在校园网覆盖范围内", false, "");
+                    return;
+                }
             }
             String ip = NetworkHelper.getWifiIp(connectivityManager, wifi, this);
             if (PortalClient.isOnline(wifi)) {

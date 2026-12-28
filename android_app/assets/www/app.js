@@ -140,21 +140,13 @@
         : "未运行";
     }
 
-    var btnToggle = $("btnToggle");
-    if (st.running) {
-      btnToggle.textContent = "停止看门狗";
-      btnToggle.className = "btn danger";
-    } else {
-      btnToggle.textContent = "启动看门狗";
-      btnToggle.className = "btn primary";
-    }
     var btnReconnect = $("btnReconnect");
     btnReconnect.disabled = !st.running || state === "recovering" || state === "paused";
     $("btnPortal").disabled = false;
 
     var configured = !!st.configured;
     $("firstRunNotice").hidden = configured;
-    $("saveBtn").textContent = st.running ? "保存设置" : "保存并启动看门狗";
+    $("saveBtn").textContent = "保存设置";
 
     var notifOk = !!st.notificationEnabled;
     setTag("notifTag", notifOk, "已开启", "未开启");
@@ -188,26 +180,6 @@
     }
   }
 
-  function toggleWatchdog() {
-    if (!bridge || !status) return;
-    if (status.running) {
-      var r = parseJson(bridge.stopWatchdog(), { ok: true });
-      if (r.ok === false) { toast(r.error || "停止失败", true); return; }
-      toast("已停止看门狗");
-      setTimeout(refresh, 350);
-      return;
-    }
-    if (!status.configured) {
-      showTab("settings");
-      toast("请先确认账号设置并保存");
-      return;
-    }
-    var res = parseJson(bridge.startWatchdog(), {});
-    if (res.ok === false) { toast(res.error || "启动失败", true); return; }
-    toast("看门狗已启动");
-    setTimeout(refresh, 500);
-  }
-
   function saveSettings(ev) {
     ev.preventDefault();
     if (!bridge) return;
@@ -230,12 +202,10 @@
       return;
     }
     $("isp").value = isp;
-    var started = false;
-    if (!status || !status.running) {
-      var startRes = parseJson(bridge.startWatchdog(), {});
-      started = startRes.ok !== false;
-    }
-    toast(started ? "设置已保存，看门狗已启动" : "设置已保存，立即生效");
+    // Watchdog is always-on; asking the service to start again just makes the
+    // saved settings take effect immediately.
+    parseJson(bridge.startWatchdog(), {});
+    toast("设置已保存，立即生效");
     settingsLoaded = true;
     showTab("status");
     setTimeout(refresh, 450);
@@ -246,7 +216,7 @@
     if (!bridge) return;
     var res = parseJson(bridge.reconnectNow(), {});
     if (res.ok === false) { toast(res.error || "无法重连", true); return; }
-    toast("已请求立即重连，正在恢复登录…");
+    toast("正在切换校园网 Wi-Fi 并重连…");
     setTimeout(refresh, 500);
   }
 
@@ -257,7 +227,6 @@
         if (btn.getAttribute("data-tab") === "settings" && !settingsLoaded) fillSettings();
       });
     });
-    $("btnToggle").addEventListener("click", toggleWatchdog);
     $("btnReconnect").addEventListener("click", reconnectNow);
     $("btnPortal").addEventListener("click", function () {
       if (!bridge) return;

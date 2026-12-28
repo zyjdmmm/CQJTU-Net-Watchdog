@@ -153,7 +153,7 @@ class WindowsUiSourceTests(unittest.TestCase):
     def test_v3_ui_matches_formal_ui(self):
         self.assertEqual(_read("watchdog_script/modern_ui.py"), _read("watchdog_v3/modern_ui.py"))
         self.assertEqual(_read("watchdog_script/config_store.py"), _read("watchdog_v3/config_store.py"))
-        self.assertIn('server_version = "CQJTUWatchdogPanel/2.8"',
+        self.assertIn('server_version = "CQJTUWatchdogPanel/2.9"',
                       _read("watchdog_script/modern_ui.py"))
 
     def test_login_logout_marks_manual_and_daemon_guards(self):
@@ -191,7 +191,7 @@ class LinuxCliTests(unittest.TestCase):
         rc, out = self.run_cli("about")
         self.assertEqual(rc, 0, out)
         self.assertIn(PROJECT_URL, out)
-        self.assertIn("2.8", out)
+        self.assertIn("2.9", out)
         rc, out = self.run_cli("--help")
         self.assertEqual(rc, 0, out)
         self.assertIn("about", out)
@@ -208,7 +208,7 @@ class LinuxCliTests(unittest.TestCase):
             os.environ[k] = self.env[k]
         try:
             spec.loader.exec_module(mod)
-            self.assertEqual(mod.VERSION, "2.8")
+            self.assertEqual(mod.VERSION, "2.9")
             self.assertTrue(mod.load_config()["log_disconnects"])
             # Logging is always on; old "false" configs are normalized to true.
             cfg = mod.save_config("student", "secret", "telecom", "auto", "cqjtu-wlan", False)
@@ -315,12 +315,43 @@ class AndroidIosSourceTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(
             ROOT, "android_app", "java", "com", "cqjtu", "campusnet", "DebugReceiver.java")))
         manifest = _read("android_app/AndroidManifest.xml")
-        self.assertIn('android:versionName="2.8"', manifest)
-        self.assertIn('android:versionCode="10"', manifest)
+        self.assertIn('android:versionName="2.9"', manifest)
+        self.assertIn('android:versionCode="11"', manifest)
         self.assertNotIn("DebugReceiver", manifest)
-        self.assertIn('VERSION_NAME = "2.8"', _read("android_app/tools/build_android.py"))
-        self.assertIn('VERSION_CODE = "10"', _read("android_app/tools/build_android.py"))
+        self.assertIn('VERSION_NAME = "2.9"', _read("android_app/tools/build_android.py"))
+        self.assertIn('VERSION_CODE = "11"', _read("android_app/tools/build_android.py"))
         self.assertIn('默认始终记录', _read("android_app/README.md"))
+        # Always-on watchdog: no stop button / stop bridge / stop notification action.
+        self.assertNotIn('id="btnToggle"', html)
+        self.assertNotIn("btnToggle", html)
+        self.assertNotIn("btnToggle", js)
+        self.assertNotIn("停止看门狗", html)
+        self.assertNotIn("停止看门狗", js)
+        self.assertNotIn("stopWatchdog", main)
+        self.assertNotIn("stopWatchdog", js)
+        self.assertNotIn("ACTION_STOP", main)
+        self.assertNotIn("ACTION_STOP", service)
+        self.assertNotIn('"停止"', service)
+        self.assertIn('id="btnReconnect"', html)
+        self.assertIn('$("btnReconnect")', js)
+        self.assertIn("SchoolWifiConnector", main)
+        self.assertIn("SchoolWifiConnector", service)
+        self.assertIn("requestReconnectFlow", main)
+        self.assertIn("waitForSchoolWifi", service)
+        self.assertIn("AppConfig.setWantRunning(this, true)", main)
+        self.assertIn("ACTION_WIFI_ADD_NETWORKS", _read(
+            "android_app/java/com/cqjtu/campusnet/SchoolWifiConnector.java"))
+        self.assertIn("addNetworkSuggestions", _read(
+            "android_app/java/com/cqjtu/campusnet/SchoolWifiConnector.java"))
+        self.assertIn("NEARBY_WIFI_DEVICES", manifest)
+        self.assertNotIn("ACCESS_FINE_LOCATION", manifest)
+        connector = _read(
+            "android_app/java/com/cqjtu/campusnet/SchoolWifiConnector.java")
+        self.assertIn("isCampusWifiIp", connector)
+        self.assertIn("10.180", connector)
+        self.assertIn("ACTION_OPEN_RECONNECT", main)
+        self.assertIn("ACTION_OPEN_RECONNECT", service)
+        self.assertNotIn("android:debuggable", manifest)
 
     def test_ios_hints_log_table_and_project(self):
         view = _read("ios_app/CQJTUWatchdog/ContentView.swift")
@@ -334,15 +365,15 @@ class AndroidIosSourceTests(unittest.TestCase):
         self.assertIn("recordOperatorDisconnectIfNeeded", model)
         self.assertIn("logDisconnects = true", model)
         self.assertIn("noteManualPortalOpen", view)
-        self.assertIn("版本 2.8", view)
-        self.assertIn('MARKETING_VERSION: "2.8"', _read("ios_app/project.yml"))
-        self.assertIn('CURRENT_PROJECT_VERSION: "9"', _read("ios_app/project.yml"))
-        self.assertIn("<string>2.8</string>", _read("ios_app/CQJTUWatchdog/Info.plist"))
-        self.assertIn("<key>CFBundleVersion</key>\n    <string>9</string>",
+        self.assertIn("版本 2.9", view)
+        self.assertIn('MARKETING_VERSION: "2.9"', _read("ios_app/project.yml"))
+        self.assertIn('CURRENT_PROJECT_VERSION: "10"', _read("ios_app/project.yml"))
+        self.assertIn("<string>2.9</string>", _read("ios_app/CQJTUWatchdog/Info.plist"))
+        self.assertIn("<key>CFBundleVersion</key>\n    <string>10</string>",
                       _read("ios_app/CQJTUWatchdog/Info.plist"))
-        self.assertIn("CURRENT_PROJECT_VERSION = 9;",
+        self.assertIn("CURRENT_PROJECT_VERSION = 10;",
                       _read("ios_app/CQJTUWatchdog.xcodeproj/project.pbxproj"))
-        self.assertIn("MARKETING_VERSION = 2.8;",
+        self.assertIn("MARKETING_VERSION = 2.9;",
                       _read("ios_app/CQJTUWatchdog.xcodeproj/project.pbxproj"))
 
 

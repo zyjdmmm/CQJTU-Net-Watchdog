@@ -27,7 +27,7 @@
 
   <div id="firstRunNotice" class="notice" hidden>
     <div class="notice-icon">!</div>
-    <div><b>首次使用</b><span>请填写自己的账号密码并选择运营商，然后点击“保存并启动看门狗”。</span></div>
+    <div><b>首次使用</b><span>请填写自己的账号密码并选择运营商，然后点击“保存设置”。</span></div>
   </div>
 
   <nav class="tabs" role="tablist">
@@ -49,8 +49,7 @@
         </div>
         <p class="hero-detail" id="detail">正在读取状态…</p>
         <div class="hero-actions">
-          <button id="btnToggle" class="btn primary" type="button">启动看门狗</button>
-          <button id="btnReconnect" class="btn soft" type="button">立即重连</button>
+          <button id="btnReconnect" class="btn primary" type="button">立即重连</button>
           <button id="btnPortal" class="btn ghost" type="button">打开门户网页</button>
         </div>
       </div>
@@ -110,7 +109,7 @@
             </div>
           </div>
           <div class="form-row">
-            <button id="saveBtn" class="btn primary full" type="submit">保存并启动看门狗</button>
+            <button id="saveBtn" class="btn primary full" type="submit">保存设置</button>
             <div id="saveState" class="save-state" hidden></div>
           </div>
         </form>
@@ -120,7 +119,7 @@
     <section id="pane-logs" class="pane" hidden>
       <div class="card panel">
         <h2>断线日志</h2>
-        <p class="hint">默认自动记录。仅记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。</p>
+        <p class="hint">默认自动记录。仅记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动注销或断开 Wi-Fi 不记录。</p>
         <div class="log-table-wrap">
           <table class="log-table">
             <thead><tr><th>时间</th><th>断线详情</th></tr></thead>
@@ -134,7 +133,7 @@
       <div class="help-grid">
         <div class="help-card">
           <h3>自动重连</h3>
-          <p>先用手机连接校园网 Wi-Fi（cqjtu-wlan）。填好账号、密码并选择运营商后保存。看门狗只在屏幕点亮时持续检测，掉线时自动重连；息屏后自动暂停省电，点亮屏幕后恢复检测。</p>
+          <p>打开应用后看门狗会自动运行。点“立即重连”会自动切换到校园网 Wi-Fi（cqjtu-wlan）并登录。填好账号、密码并选择运营商后保存。看门狗只在屏幕点亮时持续检测，掉线时自动重连；息屏后自动暂停省电，点亮屏幕后恢复检测。</p>
         </div>
         <div class="help-card">
           <h3>保持后台运行</h3>
@@ -146,7 +145,7 @@
         </div>
         <div class="help-card">
           <h3>断线日志</h3>
-          <p>断线日志默认自动记录，无需手动开启。点击“断线日志”标签可查看历史记录：只记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动停止、注销或断开 Wi-Fi 不记录。</p>
+          <p>断线日志默认自动记录，无需手动开启。点击“断线日志”标签可查看历史记录：只记录看门狗运行期间、Wi-Fi 仍然连接但被运营商主动断开的时刻；手动注销或断开 Wi-Fi 不记录。</p>
         </div>
         <div class="help-card">
           <h3>关于项目</h3>
