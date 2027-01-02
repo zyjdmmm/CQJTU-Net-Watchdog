@@ -195,11 +195,25 @@ def error(msg):
 
 
 # ------------------------- HTTP helpers -------------------------
+_OPENER_CACHE = {}
+_OPENER_LOCK = threading.Lock()
+
+
 def _opener(ssl_unverified=False):
-    handlers = [urllib.request.ProxyHandler({})]
-    if ssl_unverified:
-        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
-    return urllib.request.build_opener(*handlers, urllib.request.HTTPCookieProcessor(_cookie_jar))
+    builder = urllib.request.build_opener
+    key = (builder, bool(ssl_unverified), _cookie_jar)
+    with _OPENER_LOCK:
+        opener = _OPENER_CACHE.get(key)
+        if opener is not None:
+            return opener
+        handlers = [urllib.request.ProxyHandler({})]
+        if ssl_unverified:
+            handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+        opener = builder(*handlers, urllib.request.HTTPCookieProcessor(_cookie_jar))
+        if len(_OPENER_CACHE) > 8:
+            _OPENER_CACHE.clear()
+        _OPENER_CACHE[key] = opener
+        return opener
 
 
 def http_get(url, timeout=8.0, referer=None):
@@ -220,6 +234,11 @@ def http_get(url, timeout=8.0, referer=None):
             body = exc.read(4096).decode("utf-8", "replace")
         except Exception:
             body = ""
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
         return exc.code, body
     except Exception as exc:
         return 0, repr(exc)

@@ -22,6 +22,7 @@ import re
 import socket
 import ssl
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -147,6 +148,63 @@ def run_command(args, timeout=10):
 # --------------------------------------------------------------------------
 # physical adapter enumeration (Windows IP Helper API)
 # --------------------------------------------------------------------------
+# The ctypes structure classes and argtypes must be created once.  Rebuilding
+# them on every 3-second poll leaks about 16 KB per call in CPython/ctypes,
+# which used to grow the long-running watchdog process to ~1.5 GB.
+_ADAPTER_API = None
+_ADAPTER_API_LOCK = threading.Lock()
+
+
+def _get_adapter_api():
+    global _ADAPTER_API
+    if _ADAPTER_API is not None:
+        return _ADAPTER_API
+    with _ADAPTER_API_LOCK:
+        if _ADAPTER_API is not None:
+            return _ADAPTER_API
+        import ctypes.wintypes as wt
+
+        class IP_ADDR_STRING(ctypes.Structure):
+            pass
+
+        IP_ADDR_STRING._fields_ = [
+            ("Next", ctypes.POINTER(IP_ADDR_STRING)),
+            ("IpAddress", ctypes.c_char * 16),
+            ("IpMask", ctypes.c_char * 16),
+            ("Context", wt.DWORD),
+        ]
+
+        class IP_ADAPTER_INFO(ctypes.Structure):
+            pass
+
+        IP_ADAPTER_INFO._fields_ = [
+            ("Next", ctypes.POINTER(IP_ADAPTER_INFO)),
+            ("ComboIndex", wt.DWORD),
+            ("AdapterName", ctypes.c_char * 260),
+            ("Description", ctypes.c_char * 132),
+            ("AddressLength", wt.UINT),
+            ("Address", ctypes.c_ubyte * 8),
+            ("Index", wt.DWORD),
+            ("Type", wt.UINT),
+            ("DhcpEnabled", wt.UINT),
+            ("CurrentIpAddress", ctypes.POINTER(IP_ADDR_STRING)),
+            ("IpAddressList", IP_ADDR_STRING),
+            ("GatewayList", IP_ADDR_STRING),
+            ("DhcpServer", IP_ADDR_STRING),
+            ("HaveWins", wt.BOOL),
+            ("PrimaryWinsServer", IP_ADDR_STRING),
+            ("SecondaryWinsServer", IP_ADDR_STRING),
+            ("LeaseObtained", ctypes.c_longlong),
+            ("LeaseExpires", ctypes.c_longlong),
+        ]
+
+        func = ctypes.windll.iphlpapi.GetAdaptersInfo
+        func.restype = wt.DWORD
+        func.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.ULONG)]
+        _ADAPTER_API = (IP_ADAPTER_INFO, func, wt.ULONG)
+        return _ADAPTER_API
+
+
 def _win_adapter_entries():
     """Return physical-capable adapters with all usable IPv4 addresses.
 
@@ -156,51 +214,13 @@ def _win_adapter_entries():
     """
     if os.name != "nt":
         return []
-    import ctypes.wintypes as wt
-
-    class IP_ADDR_STRING(ctypes.Structure):
-        pass
-
-    IP_ADDR_STRING._fields_ = [
-        ("Next", ctypes.POINTER(IP_ADDR_STRING)),
-        ("IpAddress", ctypes.c_char * 16),
-        ("IpMask", ctypes.c_char * 16),
-        ("Context", wt.DWORD),
-    ]
-
-    class IP_ADAPTER_INFO(ctypes.Structure):
-        pass
-
-    IP_ADAPTER_INFO._fields_ = [
-        ("Next", ctypes.POINTER(IP_ADAPTER_INFO)),
-        ("ComboIndex", wt.DWORD),
-        ("AdapterName", ctypes.c_char * 260),
-        ("Description", ctypes.c_char * 132),
-        ("AddressLength", wt.UINT),
-        ("Address", ctypes.c_ubyte * 8),
-        ("Index", wt.DWORD),
-        ("Type", wt.UINT),
-        ("DhcpEnabled", wt.UINT),
-        ("CurrentIpAddress", ctypes.POINTER(IP_ADDR_STRING)),
-        ("IpAddressList", IP_ADDR_STRING),
-        ("GatewayList", IP_ADDR_STRING),
-        ("DhcpServer", IP_ADDR_STRING),
-        ("HaveWins", wt.BOOL),
-        ("PrimaryWinsServer", IP_ADDR_STRING),
-        ("SecondaryWinsServer", IP_ADDR_STRING),
-        ("LeaseObtained", ctypes.c_longlong),
-        ("LeaseExpires", ctypes.c_longlong),
-    ]
-
-    func = ctypes.windll.iphlpapi.GetAdaptersInfo
-    func.restype = wt.DWORD
-    func.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.ULONG)]
-    size = wt.ULONG(0)
+    IP_ADAPTER_INFO, func, ULONG = _get_adapter_api()
+    size = ULONG(0)
     rc = func(None, ctypes.byref(size))
     if rc not in (0, 111) or size.value <= 0:
         return []
     buf = ctypes.create_string_buffer(size.value + 1024)
-    sz = wt.ULONG(len(buf))
+    sz = ULONG(len(buf))
     rc = func(ctypes.cast(buf, ctypes.c_void_p), ctypes.byref(sz))
     if rc != 0:
         return []
@@ -542,6 +562,37 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_HTTP_OPENER_LOCK = threading.Lock()
+_HTTP_OPENER_CACHE = {}
+
+
+def _get_http_opener(follow_redirects=False, verify_ssl=True):
+    """Build each stateless opener once.
+
+    urllib's default build_opener() constructs a new SSL context and handler
+    chain; doing that every poll wastes CPU and retained memory.  The builder
+    itself is part of the cache key so test monkeypatching still works.
+    """
+    builder = urllib.request.build_opener
+    key = (builder, bool(follow_redirects), bool(verify_ssl))
+    with _HTTP_OPENER_LOCK:
+        opener = _HTTP_OPENER_CACHE.get(key)
+        if opener is not None:
+            return opener
+        handlers = [urllib.request.ProxyHandler({})]
+        if not verify_ssl:
+            handlers.append(
+                urllib.request.HTTPSHandler(context=ssl._create_unverified_context())
+            )
+        if not follow_redirects:
+            handlers.append(_NoRedirectHandler())
+        opener = builder(*handlers)
+        if len(_HTTP_OPENER_CACHE) > 16:
+            _HTTP_OPENER_CACHE.clear()
+        _HTTP_OPENER_CACHE[key] = opener
+        return opener
+
+
 def http_fetch(url, timeout=5.0, headers=None, follow_redirects=False, cookie_jar=None, verify_ssl=True):
     """HTTP GET that always bypasses system proxy (ProxyHandler({})).
 
@@ -560,14 +611,18 @@ def http_fetch(url, timeout=5.0, headers=None, follow_redirects=False, cookie_ja
     }
     if headers:
         hdrs.update(headers)
-    handlers = [urllib.request.ProxyHandler({})]
-    if not verify_ssl:
-        handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
-    if not follow_redirects:
-        handlers.append(_NoRedirectHandler())
-    if cookie_jar is not None:
+    if cookie_jar is None:
+        opener = _get_http_opener(follow_redirects, verify_ssl)
+    else:
+        handlers = [urllib.request.ProxyHandler({})]
+        if not verify_ssl:
+            handlers.append(
+                urllib.request.HTTPSHandler(context=ssl._create_unverified_context())
+            )
+        if not follow_redirects:
+            handlers.append(_NoRedirectHandler())
         handlers.append(urllib.request.HTTPCookieProcessor(cookie_jar))
-    opener = urllib.request.build_opener(*handlers)
+        opener = urllib.request.build_opener(*handlers)
     req = urllib.request.Request(url, headers=hdrs)
     try:
         with opener.open(req, timeout=timeout) as resp:
@@ -579,13 +634,19 @@ def http_fetch(url, timeout=5.0, headers=None, follow_redirects=False, cookie_ja
                 "error": "",
             }
     except urllib.error.HTTPError as exc:
+        headers = {k.lower(): v for k, v in (exc.headers or {}).items()}
         try:
             raw = exc.read(65536)
         except Exception:
             raw = b""
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
         return {
             "status": int(exc.code),
-            "headers": {k.lower(): v for k, v in (exc.headers or {}).items()},
+            "headers": headers,
             "body": raw.decode("utf-8", "replace"),
             "error": "",
         }

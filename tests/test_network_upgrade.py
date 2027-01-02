@@ -253,6 +253,32 @@ class PortalContextTests(unittest.TestCase):
         self.assertTrue(proxy_handlers)
         self.assertEqual(proxy_handlers[0].proxies, {})
 
+    def test_http_fetch_reuses_cached_opener(self):
+        calls = []
+
+        class FakeOpener(object):
+            def open(self, req, timeout=None):
+                raise urllib.error.URLError("fake stop")
+
+        def fake_build(*handlers):
+            calls.append(handlers)
+            return FakeOpener()
+
+        with mock.patch("urllib.request.build_opener", fake_build), \
+                mock.patch.dict(net._HTTP_OPENER_CACHE, {}, clear=True):
+            first = net.http_fetch("http://172.19.7.17/", timeout=1.0)
+            second = net.http_fetch("http://172.19.7.17/", timeout=1.0)
+        self.assertEqual(first["status"], 0)
+        self.assertEqual(second["status"], 0)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(
+            [h for h in calls[0] if isinstance(h, urllib.request.ProxyHandler)]
+        )
+
+    @unittest.skipUnless(os.name == "nt", "Windows IP Helper API only")
+    def test_adapter_api_structs_cached(self):
+        self.assertIs(net._get_adapter_api(), net._get_adapter_api())
+
     def test_prepare_network_auto_wired_skips_wlan_even_without_netsh(self):
         wired_ctx = {
             "mode": "auto", "link": "wired", "ip": "10.20.30.40", "wired_ip": "10.20.30.40",
