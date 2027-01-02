@@ -18,8 +18,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.cqjtu.watchdog
         PRODUCT_NAME: CQJTUWatchdog
-        MARKETING_VERSION: "2.9"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "2.10"
+        CURRENT_PROJECT_VERSION: "11"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO

@@ -1,6 +1,6 @@
 # 重庆交通大学网络看门狗 · Android 版
 
-版本 `2.9`（versionCode 11），包名 `com.cqjtu.campusnet`，minSdk 26 / targetSdk 34，应用显示名：**重庆交通大学网络看门狗**。
+版本 `2.10`（versionCode 12），包名 `com.cqjtu.campusnet`，minSdk 26 / targetSdk 34，应用显示名：**重庆交通大学网络看门狗**。
 
 ## 功能
 

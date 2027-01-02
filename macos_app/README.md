@@ -11,7 +11,7 @@ chmod +x macos_app/build_macos.sh
 bash macos_app/build_macos.sh
 ```
 
-产物：`macos_app/dist/CQJTU-Net-Watchdog-v2.6-macOS.zip`（包含通用二进制，支持 Apple Silicon 与 Intel）。
+产物：`macos_app/dist/CQJTU-Net-Watchdog-v2.10-macOS.zip`（包含通用二进制，支持 Apple Silicon 与 Intel）。
 
 ## 功能
 
